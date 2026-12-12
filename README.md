@@ -1,3 +1,5 @@
+![agent-trap: honeypot for AI agents. A robot follows a trail of bait through an endless maze towards a glowing golden key](docs/hero.png)
+
 # agent-trap: honeypot for AI agents
 
 **agent-trap catches the AI agents probing your site and makes them waste their time.** It answers

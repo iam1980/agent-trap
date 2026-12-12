@@ -6,6 +6,8 @@
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 
 const BLOB = 'https://github.com/iam1980/agent-trap/blob/main/';
+// Images must point at the raw file to render on npm.
+const RAW = 'https://raw.githubusercontent.com/iam1980/agent-trap/main/';
 const root = new URL('..', import.meta.url);
 const read = (p) => readFileSync(new URL(p, root), 'utf8');
 
@@ -14,7 +16,7 @@ function absolutize(md, baseDir) {
   return md.replace(/(!?\[[^\]]*\]\()([^)\s]+)(\))/g, (m, open, href, close) => {
     if (/^(https?:|mailto:|#)/.test(href)) return m;
     const resolved = new URL(href, `https://x/${baseDir}`).pathname.slice(1);
-    return `${open}${BLOB}${resolved}${close}`;
+    return `${open}${open.startsWith('!') ? RAW : BLOB}${resolved}${close}`;
   });
 }
 

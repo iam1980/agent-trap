@@ -1,5 +1,7 @@
 <!-- Generated from README.md and packages/server/CLI.md by scripts/sync-readme.mjs. Edit those instead. -->
 
+![agent-trap: honeypot for AI agents. A robot follows a trail of bait through an endless maze towards a glowing golden key](https://raw.githubusercontent.com/iam1980/agent-trap/main/docs/hero.png)
+
 # agent-trap: honeypot for AI agents
 
 **agent-trap catches the AI agents probing your site and makes them waste their time.** It answers
