@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.0.0",
   "description": "Drop-in deception kit that detects, fingerprints and slows down autonomous AI-agent attackers.",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "type": "module",
   "packageManager": "pnpm@10.34.9",
   "engines": {

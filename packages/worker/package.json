@@ -2,7 +2,7 @@
   "name": "@agent-trap/worker",
   "version": "0.1.0",
   "description": "agent-trap for Cloudflare Workers and any fetch-handler runtime (Deno, Bun, Lambda@Edge).",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

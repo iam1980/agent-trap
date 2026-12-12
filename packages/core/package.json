@@ -2,7 +2,7 @@
   "name": "@agent-trap/core",
   "version": "0.1.0",
   "description": "Framework-agnostic engine for agent-trap: deterministic maze, canary tokens, fingerprinting and scoring.",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

@@ -2,7 +2,7 @@
   "name": "@agent-trap/lure",
   "version": "0.1.0",
   "description": "Hidden lure links for static sites: lead AI agents to your agent-trap decoy, invisible to people.",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

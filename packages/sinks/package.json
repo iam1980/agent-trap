@@ -2,7 +2,7 @@
   "name": "@agent-trap/sinks",
   "version": "0.1.0",
   "description": "Alert and event sinks for agent-trap: webhook, Slack, Teams, Discord, OTLP (any runtime); syslog and file (Node).",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

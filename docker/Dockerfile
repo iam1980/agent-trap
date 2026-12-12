@@ -23,7 +23,7 @@ RUN pnpm --filter @agent-trap/server run bundle \
 FROM gcr.io/distroless/nodejs22-debian12:nonroot
 LABEL org.opencontainers.image.title="agent-trap" \
       org.opencontainers.image.description="Deception kit that detects, fingerprints and slows down autonomous AI-agent attackers" \
-      org.opencontainers.image.licenses="MIT"
+      org.opencontainers.image.licenses="Apache-2.0"
 WORKDIR /app
 COPY --from=build /src/packages/server/bundle/agent-trap.mjs /app/agent-trap.mjs
 COPY --from=build --chown=65532:65532 /out/data /data
