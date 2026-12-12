@@ -37,7 +37,8 @@ jobs:
         env:
           MODE: ${{ vars.NPM_PUBLISH_MODE || 'stage' }}
         run: |
-          for t in out/*.tgz; do
+          # ./ prefix: a bare "out/x.tgz" is read by npm as GitHub shorthand (user/repo)
+          for t in ./out/*.tgz; do
             echo "::group::$MODE $t"
             if [ "$MODE" = publish ]; then npm publish "$t"; else npm stage publish "$t"; fi
             echo "::endgroup::"

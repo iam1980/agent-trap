@@ -14,3 +14,4 @@ data/
 # copied in by scripts/prepare-publish.mjs
 packages/*/LICENSE
 packages/*/NOTICE
+out/
