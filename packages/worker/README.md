@@ -1,5 +1,7 @@
 # @agent-trap/worker
 
+Part of [agent-trap](https://github.com/iam1980/agent-trap), the honeypot for AI agents. It traps autonomous AI pentesting agents (ARTEX, AntiFox, PentAGI…) at the edge on Cloudflare, before they reach your server.
+
 agent-trap for Cloudflare Workers, plus a generic fetch handler for Deno, Bun and similar runtimes.
 
 ```bash

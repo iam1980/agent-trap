@@ -1,5 +1,7 @@
 # @agent-trap/sinks
 
+Part of [agent-trap](https://github.com/iam1980/agent-trap), the honeypot for AI agents (ARTEX, AntiFox, PentAGI…). It sends alerts when an AI agent is caught.
+
 Alert and event sinks for agent-trap. The HTTP-based sinks use `fetch` and run anywhere (Node,
 Workers, Deno, Bun, Edge). Syslog and file are Node-only (`@agent-trap/sinks/node`).
 

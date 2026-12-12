@@ -1,5 +1,7 @@
 # @agent-trap/lure
 
+Part of [agent-trap](https://github.com/iam1980/agent-trap), the honeypot for AI agents (ARTEX, AntiFox, PentAGI…). It adds hidden links that lead agents from a static site to your trap.
+
 Hidden lure links for sites that cannot run the trap themselves (static sites, CMS pages). They
 point automated agents at your agent-trap deployment, usually a [decoy host](../../deploy/README.md#1-decoy-host).
 People never see them: the links are off-screen, `aria-hidden`, not focusable and `rel="nofollow"`.

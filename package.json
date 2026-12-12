@@ -16,7 +16,8 @@
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "snippets": "pnpm --filter agent-trap run build && pnpm --filter agent-trap run snippets"
+    "snippets": "pnpm --filter agent-trap run build && pnpm --filter agent-trap run snippets",
+    "readme": "node scripts/sync-readme.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^9.0.0",

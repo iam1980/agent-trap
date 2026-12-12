@@ -21,6 +21,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint
       - run: pnpm format:check
+      - name: npm README in sync with the root README
+        run: node scripts/sync-readme.mjs --check
       - run: pnpm typecheck
       - run: pnpm build
       - run: pnpm test

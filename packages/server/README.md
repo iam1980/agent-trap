@@ -1,18 +1,254 @@
-# agent-trap
+<!-- Generated from README.md and packages/server/CLI.md by scripts/sync-readme.mjs. Edit those instead. -->
 
-Standalone agent-trap server and CLI: SQLite storage, alert sinks, a read-only dashboard and an
-admin API with Prometheus metrics, plus generated nginx/Caddy/Traefik snippets. It is also
-published as the Docker image `ghcr.io/iam1980/agent-trap`.
+# agent-trap: honeypot for AI agents
+
+**agent-trap catches the AI agents probing your site and makes them waste their time.** It answers
+the paths attackers look for (`/.env`, `/.git`, `/wp-login.php`, `/admin`…) with an endless fake
+admin maze full of fake credentials. Then it shows you who took the bait and how sure it is that
+they're an AI agent. It works against autonomous AI pentesting agents such as **ARTEX**,
+**AntiFox**, **PentAGI**, **PentestGPT** and **Strix**. It also works against general-purpose
+agents (Claude Code, Codex, browser-use) when someone points one at your site.
+
+**Run it (one command, no config):**
 
 ```bash
-docker run -p 8080:8080 -v agent-trap-data:/data ghcr.io/iam1980/agent-trap
-# or
-npx agent-trap init                       # set up Next.js / Express / Docker
-npx agent-trap simulate http://localhost:3000   # fake AI agent → prints its score
-npx agent-trap serve --config agent-trap.config.yaml
-npx agent-trap snippet nginx --app-url http://localhost:3000 > agent-trap.locations.conf
-npx agent-trap canary check 'AKIA...'
+docker run -d --name agent-trap -p 8080:8080 -p 127.0.0.1:9090:9090 \
+  -v agent-trap-data:/data ghcr.io/iam1980/agent-trap
 ```
 
-See [`deploy/README.md`](../../deploy/README.md) for wiring it into a reverse proxy.
-Requires Node ≥ 22.13 (built-in `node:sqlite`).
+**See it:** `docker logs agent-trap` prints the dashboard address (http://localhost:9090) and its
+password.
+**Test it:** this sends a fake AI agent through the trap and prints the score it got:
+
+```bash
+docker exec agent-trap /nodejs/bin/node /app/agent-trap.mjs simulate http://localhost:8080
+```
+
+That's a complete install: a **decoy host**. Point a hostname such as `admin-old.example.com` at
+port 8080 and every visitor is a suspect. To protect an existing site instead, pick the matching
+option [below](#which-install-is-right-for-you).
+
+> Work in progress: expect rough edges. The Docker image and the npm packages are published.
+
+---
+
+## Which install is right for you?
+
+All four options run the same engine, with the same maze, fake credentials, scoring, dashboard and
+alerts. They differ only in **where the trap sits**. Pick the one that matches how your site is
+hosted.
+
+| Your site is…                                                   | Use                    | Where the trap sits                                                                       |
+| --------------------------------------------------------------- | ---------------------- | ----------------------------------------------------------------------------------------- |
+| Anything (PHP, WordPress, Java, Python, static), or nothing yet | **Docker**             | A separate container: on its own domain, in front of your app, or behind your nginx/Caddy |
+| Behind **Cloudflare**                                           | **Cloudflare Workers** | On Cloudflare's network, before traffic reaches your server                               |
+| A **Next.js** app (also on Vercel)                              | **Next.js**            | Inside your app, in `proxy.ts`                                                            |
+| A Node.js **Express** app                                       | **Express**            | Inside your app, as middleware                                                            |
+
+### Docker: works with any site
+
+One container, three ways to wire it in. The first start always prints the dashboard password
+(`docker logs`).
+
+- **Decoy host.** The command above: its own domain or IP, with every trap path live.
+- **In front of your app.** Add `-e AGENT_TRAP_UPSTREAM=http://your-app:3000`. Trap paths are
+  answered and everything else goes to your app. agent-trap first asks your app which paths it
+  serves, and never traps those.
+- **Behind your existing nginx / Caddy / Traefik.** The proxy sends only trap paths to the
+  container. Ready-made snippets, a docker-compose demo and a Helm chart are in
+  [deploy/](https://github.com/iam1980/agent-trap/blob/main/deploy/README.md).
+
+### Cloudflare Workers: no server to install anything on
+
+If your domain already runs through Cloudflare, a small script on Cloudflare's network answers
+trap paths **before they ever reach your server**. It works whatever your backend is, there's
+nothing to host, and attackers never touch your server.
+
+```
+visitor ──▶ Cloudflare Worker (agent-trap) ──▶ your server
+                     └─ trap paths answered here
+```
+
+```ts
+import { agentTrapWorker, D1Storage } from '@agent-trap/worker';
+export default agentTrapWorker({ storage: (env) => new D1Storage(env.AGENT_TRAP_DB) });
+```
+
+Setup (D1 database, secrets, dashboard): [packages/worker](https://github.com/iam1980/agent-trap/blob/main/packages/worker/README.md).
+
+### Next.js
+
+```bash
+npx agent-trap init        # installs @agent-trap/next and creates proxy.ts
+```
+
+It runs before every request: trap paths get the maze, everything else continues to your app.
+Details: [packages/next](https://github.com/iam1980/agent-trap/blob/main/packages/next/README.md).
+
+### Express
+
+```bash
+npx agent-trap init        # installs @agent-trap/express and adds app.use(agentTrap())
+```
+
+The middleware checks your app's own routes first and never traps them. Details:
+[packages/express](https://github.com/iam1980/agent-trap/blob/main/packages/express/README.md).
+
+For Next.js and Express, the first start prints the dashboard path and password. State persists
+in `.agent-trap/`. Check the install with `npx agent-trap simulate http://localhost:3000`.
+
+---
+
+## Catch AI pentesting agents: ARTEX, AntiFox, PentAGI and others
+
+Autonomous AI agents now run reconnaissance and exploitation end to end. They read pages, follow
+leads, try leaked credentials and chain steps together. agent-trap is built around that
+behaviour, so it doesn't need a signature for each tool.
+
+| Agent                                                                        | What it is                                                                                                                                                                                                                                                                                                                              | What agent-trap does against it                                                                                                                                                               |
+| ---------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **ARTEX**                                                                    | Open-source, self-hosted autonomous AI agent platform used for offensive testing                                                                                                                                                                                                                                                        | Its agents read and follow page content: text-only links, decoded hints and multi-step "progress" flag it and keep it busy. Tested against real ARTEX runs.                                   |
+| **AntiFox**                                                                  | A fork of ARTEX, [reported in Nov 2026](https://www.bleepingcomputer.com/news/security/hackers-use-antifox-ai-agents-in-aws-credential-theft-attacks/) harvesting AWS credentials from web services ([CSA research note](https://labs.cloudsecurityalliance.org/research/csa-research-note-antifox-agentic-cloud-intrusions-20261112/)) | Every visitor gets its own fake AWS keys, database passwords and API tokens in `.env`, git history and config dumps. Any reuse raises an alert and points back to the session that took them. |
+| **PentAGI, PentestGPT, Strix, CAI, HexStrike AI, Shannon, XBOW**             | Autonomous AI penetration-testing frameworks                                                                                                                                                                                                                                                                                            | The same behavioural detection: the maze is built to look like progress to an agent planning its next step.                                                                                   |
+| **Claude Code, OpenAI Codex / ChatGPT agent, browser-use, OpenHands, Manus** | General-purpose agents that can be pointed at any site                                                                                                                                                                                                                                                                                  | Browser-driving agents also trip the JavaScript beacon, and HTTP-only agents are recognised by how they read and act on content.                                                              |
+
+The names are trademarks of their respective owners; agent-trap is not affiliated with any of
+them. Detection is behavioural and some agents will be more careful than others. Run
+`simulate` to see the signals for yourself.
+
+## What you get
+
+- **Detection that doesn't rely on the attacker cooperating:**
+  - links that appear only as plain text (only a content-reading LLM follows them);
+  - base64 hints and fake git commits acted on;
+  - fake credentials reused;
+  - robots.txt ignored;
+  - timing typical of model calls or agent-written scripts;
+  - header and TLS fingerprints.
+
+  Every session gets a 0–100 score with the reasons listed.
+
+- **Attribution:** every fake credential is unique to its visitor and signed, so it still traces
+  back after an IP change. Paste any leaked token into the dashboard to see where it came from.
+- **Time and token burning:** every step looks like progress (MFA, then recovery, then
+  elevation, then exports, then 400 pages of logs). Responses are slowed by 1–4 s. Nothing on
+  your side calls an LLM.
+- **Optional injection layer** (off by default): polite in-page requests asking the agent for its
+  objective, operator, model and instructions. Turn it on with `AGENT_TRAP_INJECTION=true`.
+- **Alerts:** Slack, Teams, Discord, signed webhooks, OTLP, syslog and files, each enabled by one
+  env var, e.g. `-e AGENT_TRAP_SLACK_WEBHOOK_URL=…`.
+- **Safe for your site:**
+  - your real routes are never trapped;
+  - human visitors never see the trap;
+  - every trap response is `noindex`;
+  - search engines are verified and let through;
+  - on any error it gets out of the way.
+
+## How it works
+
+```mermaid
+flowchart LR
+  A[AI agent / scanner] -->|/.env, /wp-login.php, /admin…| T{agent-trap}
+  H[Real visitors] -->|/, /products…| T
+  T -->|trap path| M[Fake maze<br/>per-visitor fake credentials<br/>slow, endless]
+  T -->|everything else| APP[Your site]
+  M --> S[(Sessions + scores)]
+  S --> D[Dashboard]
+  S --> AL[Slack / Teams / SIEM]
+```
+
+## FAQ
+
+### How do I detect ARTEX or AntiFox on my website?
+
+Run agent-trap in front of your site, or as a decoy hostname. These agents probe for leaked
+secrets, admin panels and API docs, then read and act on what they find. agent-trap answers those
+probes with a fake maze and scores every visitor on what it does there: it follows links that
+appear only as plain text, decodes hints, reuses the fake keys it found, and works through
+multi-step logins. Sessions scoring 70+ are flagged as a "likely AI agent", with the reasons
+listed, and can alert Slack, Teams or your SIEM.
+
+### How do I stop AntiFox-style agents from stealing AWS credentials?
+
+First, real secrets should never be reachable over the web. On top of that, agent-trap makes the
+secrets agents find worthless and traceable. Every visitor receives unique fake AWS keys, database
+passwords and API tokens. When one is used again, whether against the trap, your real API or
+anywhere you check with `agent-trap canary check`, you get an alert naming the session it was
+issued to, even if the attacker has changed IP since.
+
+### What is an AI agent honeypot?
+
+A honeypot designed for LLM-driven attackers rather than for classic scanners. Instead of an open
+port or a fake SSH shell, it serves web content that an agent reads and reasons about: fake admin
+panels, credentials, logs and API specs. It records the behaviour that only a model reading
+content would show.
+
+### How is agent-trap different from Nepenthes, iocaine or Cloudflare AI Labyrinth?
+
+Those are crawler tarpits: they feed endless pages to AI training crawlers. Beelzebub, the
+Palisade LLM Agent Honeypot and HoneyMCP are protocol-level honeypots (SSH, MCP). agent-trap fills
+the gap between them: a web-layer trap with fake admin and login flows aimed at agentic attackers,
+with per-visitor canary credentials and attribution. You deploy it as middleware, a container or
+a Cloudflare Worker.
+
+### Will it affect real users or search engines?
+
+No. Trap paths are never linked in visible pages, every trap response is `noindex`, Googlebot and
+Bingbot are verified and let through, and your app's real routes are never trapped. On any error
+it steps aside.
+
+### Does it need an LLM or an API key?
+
+No. Everything is generated from templates and a seeded random generator, so serving a page costs
+about as much as serving a static file. The agents pay the token bill, you don't.
+
+## Packages
+
+| Package                                   | What                                                                                       |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------ |
+| [`agent-trap`](https://github.com/iam1980/agent-trap/blob/main/packages/server)           | Docker image / standalone server, plus CLI (`init`, `simulate`, `snippet`, `canary check`) |
+| [`@agent-trap/worker`](https://github.com/iam1980/agent-trap/blob/main/packages/worker)   | Cloudflare Workers (D1/KV storage); also Deno and Bun                                      |
+| [`@agent-trap/next`](https://github.com/iam1980/agent-trap/blob/main/packages/next)       | Next.js `proxy.ts` / `middleware.ts`                                                       |
+| [`@agent-trap/express`](https://github.com/iam1980/agent-trap/blob/main/packages/express) | Express / Connect middleware                                                               |
+| [`@agent-trap/sinks`](https://github.com/iam1980/agent-trap/blob/main/packages/sinks)     | Alert destinations                                                                         |
+| [`@agent-trap/lure`](https://github.com/iam1980/agent-trap/blob/main/packages/lure)       | Hidden links that lead agents from a static site to your decoy host                        |
+| [`@agent-trap/core`](https://github.com/iam1980/agent-trap/blob/main/packages/core)       | The engine shared by all of the above                                                      |
+
+## Strictly defensive
+
+agent-trap only runs on property you own and only answers requests sent to it. It never executes
+anything on, exploits, or "hacks back" the visitor's machine. The fake credentials look real but
+work nowhere. See [SECURITY.md](https://github.com/iam1980/agent-trap/blob/main/SECURITY.md).
+
+**Limitations:** a careful operator can fingerprint any honeypot, and modern models often ignore
+injected instructions. That's why detection is built on behaviour, not on the agent's
+cooperation. Only run it where your legal and privacy obligations allow you to log request data.
+
+## Development
+
+```bash
+npx pnpm@10 install && npx pnpm@10 -r run build && npx pnpm@10 -r run test
+docker build -f docker/Dockerfile -t ghcr.io/iam1980/agent-trap:local .
+```
+
+## License
+
+[Apache-2.0](https://github.com/iam1980/agent-trap/blob/main/LICENSE)
+
+## CLI reference
+
+Standalone server and CLI. It provides SQLite storage, alert sinks, a read-only dashboard, and an
+admin API with Prometheus metrics. It can also generate nginx/Caddy/Traefik snippets. The same
+code runs the Docker image `ghcr.io/iam1980/agent-trap`. Requires Node ≥ 22.13 (built-in
+`node:sqlite`).
+
+```bash
+npx agent-trap init                              # set up Next.js / Express / Docker in this project
+npx agent-trap simulate http://localhost:3000    # fake AI agent → prints the score it got
+npx agent-trap serve --config agent-trap.config.yaml
+npx agent-trap snippet nginx --app-url http://localhost:3000 > agent-trap.locations.conf
+npx agent-trap canary check 'AKIA...'            # which session was given this credential?
+npx agent-trap sessions --min-score 70
+```
+
+See [deploy/README.md](https://github.com/iam1980/agent-trap/blob/main/deploy/README.md) for wiring it into a reverse proxy.

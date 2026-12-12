@@ -3,6 +3,7 @@
 // trusted publishing depend on. Exits non-zero on any problem.
 import { copyFileSync, existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { execFileSync } from 'node:child_process';
 
 const REPO = 'git+https://github.com/iam1980/agent-trap.git';
 const root = new URL('..', import.meta.url).pathname;
@@ -26,6 +27,13 @@ for (const dir of readdirSync(join(root, 'packages'))) {
   if (!existsSync(join(pdir, 'dist')))
     problems.push(`${pkg.name}: dist/ missing — run the build first`);
   if (!existsSync(join(pdir, 'README.md'))) problems.push(`${pkg.name}: README.md missing`);
+}
+try {
+  execFileSync(process.execPath, [join(root, 'scripts/sync-readme.mjs'), '--check'], {
+    stdio: 'pipe',
+  });
+} catch {
+  problems.push('packages/server/README.md is out of date: run `node scripts/sync-readme.mjs`');
 }
 if (versions.size !== 1)
   problems.push(`packages have different versions: ${[...versions].join(', ')}`);

@@ -1,5 +1,7 @@
 # @agent-trap/express
 
+Part of [agent-trap](https://github.com/iam1980/agent-trap), the honeypot for AI agents. It catches autonomous AI pentesting agents (ARTEX, AntiFox, PentAGI…) probing your Express app, and wastes their time in a fake admin maze.
+
 agent-trap middleware for Express 4/5 and Connect.
 
 ```bash

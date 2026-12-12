@@ -1,5 +1,7 @@
 # @agent-trap/next
 
+Part of [agent-trap](https://github.com/iam1980/agent-trap), the honeypot for AI agents. It catches autonomous AI pentesting agents (ARTEX, AntiFox, PentAGI…) probing your Next.js app, and wastes their time in a fake admin maze.
+
 agent-trap for Next.js. Works as `proxy.ts` (Next 16+, Node runtime) or `middleware.ts` (Edge
 runtime). Both are tested end-to-end against a real `next build`.
 
