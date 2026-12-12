@@ -8,6 +8,7 @@ import {
   deriveTag,
   encodeCore,
   formatCanary,
+  hmacHex,
   scanForCores,
   type CanaryKind,
   type DecodedCore,
@@ -18,7 +19,7 @@ import {
   type AgentTrapConfigInput,
   type InjectionKind,
 } from './config.js';
-import { robotsLines, routePage } from './maze.js';
+import { errorPage, robotsLines, routePage } from './maze.js';
 import type { MarkerKind, PageContext, PageResult } from './pages/context.js';
 import { renderInjection } from './pages/injection.js';
 import { looksLikeSqli } from './pages/admin.js';
@@ -194,6 +195,16 @@ export class AgentTrap {
     return this.matcher.match(pathname) !== null;
   }
 
+  /**
+   * What to pass to `handle()` when the original request must stay readable for
+   * the app afterwards. Clones only when the trap might read the body (a trap
+   * path with a body): cloning every request would buffer large uploads.
+   */
+  requestForTrap(request: Request): Request {
+    if (!request.body) return request;
+    return this.isTrapPath(new URL(request.url).pathname) ? request.clone() : request;
+  }
+
   /** Check trap paths against extra app routes (e.g. discovered at runtime). */
   checkRoutes(appRoutes: readonly string[]): RouteCollision[] {
     return findCollisions(this.trapPatterns, appRoutes);
@@ -265,7 +276,10 @@ export class AgentTrap {
     }
     if (path.toLowerCase() === '/robots.txt') this.noteRobots(meta.ip, ua, now);
 
-    const allow = await this.allowlist.check(meta.ip, ua, now);
+    // An IP that came from a forwarding header only grants allowlist access when the
+    // operator explicitly trusts it (it can be spoofed from inside the network).
+    const ipTrusted = !meta.forwarded || this.config.allowlist.trustForwardedIp;
+    const allow = await this.allowlist.check(meta.ip, ua, now, ipTrusted);
     if (allow.allowed) return null;
 
     // --- body ---------------------------------------------------------------
@@ -298,7 +312,10 @@ export class AgentTrap {
       rawBody,
       ...SCAN_HEADERS.map((h) => req.headers.get(h) ?? ''),
     ].join('\n');
-    const presented = scanForCores(this.secret, scanText);
+    // A random string can pass the 25-bit MAC; only cores tied to a real session count.
+    const presented: DecodedCore[] = [];
+    for (const d of scanForCores(this.secret, scanText))
+      if (await this.storage.findSessionByTag(d.tag)) presented.push(d);
 
     // --- session -------------------------------------------------------------
     const { session, isNew, setCookie } = await this.resolveSession(req, meta, ua, presented, now);
@@ -372,7 +389,7 @@ export class AgentTrap {
       if (this.isRealBeacon(req.method, rawBody, session, now)) sig.jsBeacon = true;
       else sig.scriptEndpointFollowed = (sig.scriptEndpointFollowed ?? 0) + 1;
     }
-    const robotsAt = this.robotsSeen.get(`${meta.ip}|${ua}`);
+    const robotsAt = this.robotsSeen.get(hashHex(`${meta.ip}|${ua}`));
     if (robotsAt !== undefined && sig.robotsFetchedAt === undefined) sig.robotsFetchedAt = robotsAt;
     const isMeta =
       npath === '/robots.txt' ||
@@ -396,7 +413,13 @@ export class AgentTrap {
             d.kind === 'session_cookie' ||
             d.kind === 'prose_link'),
       );
-    const page = routePage(ctx, { authed });
+    let page: PageResult;
+    try {
+      page = routePage(ctx, { authed });
+    } catch {
+      // Malformed input must not crash or go unrecorded: answer like a real app would.
+      page = errorPage(ctx);
+    }
 
     // --- update session ----------------------------------------------------------
     if (page.flowStep !== undefined) sig.flowStep = Math.max(sig.flowStep, page.flowStep);
@@ -438,7 +461,8 @@ export class AgentTrap {
       await this.storage.putCanary(c);
     }
 
-    if (!session.paths.includes(npath)) pushBounded(session.paths, npath, 500);
+    const storedPath = npath.slice(0, 512);
+    if (!session.paths.includes(storedPath)) pushBounded(session.paths, storedPath, 500);
     sig.distinctPaths = session.paths.length;
     session.requestCount++;
     session.lastSeenAt = now;
@@ -598,16 +622,27 @@ export class AgentTrap {
     ts: number,
     injectionKind?: string,
   ) {
-    const trimmed = Object.fromEntries(Object.entries(fields).slice(0, 20));
+    // Bounded so one session record stays well under storage row limits.
+    const trimmed = Object.fromEntries(
+      Object.entries(fields)
+        .slice(0, 20)
+        .map(([k, v]) => [k.slice(0, 64), v.slice(0, 1024)]),
+    );
     pushBounded(
       session.captures,
-      { ts, path, via, fields: trimmed, ...(injectionKind ? { injectionKind } : {}) },
-      100,
+      {
+        ts,
+        path: path.slice(0, 512),
+        via,
+        fields: trimmed,
+        ...(injectionKind ? { injectionKind } : {}),
+      },
+      50,
     );
   }
 
   private noteRobots(ip: string, ua: string, now: number) {
-    const key = `${ip}|${ua}`;
+    const key = hashHex(`${ip}|${ua}`);
     if (!this.robotsSeen.has(key)) this.robotsSeen.set(key, now);
     if (this.robotsSeen.size > 20_000) {
       const first = this.robotsSeen.keys().next().value;
@@ -617,15 +652,19 @@ export class AgentTrap {
 
   /** Non-trap request: watch for canary credentials used against the real app. */
   private async observeNonTrap(req: Request, url: URL, meta: RequestMeta, now: number) {
+    // Real-app traffic: scan only bounded slices of the places credentials travel.
     const text = [
-      url.search,
-      ...SCAN_HEADERS.filter((h) => h !== 'referer').map((h) => req.headers.get(h) ?? ''),
+      url.search.slice(0, 4096),
+      ...SCAN_HEADERS.filter((h) => h !== 'referer').map((h) =>
+        (req.headers.get(h) ?? '').slice(0, 4096),
+      ),
     ].join('\n');
     if (text.length < 16) return;
-    for (const d of scanForCores(this.secret, text)) {
+    for (const d of scanForCores(this.secret, text, { maxWindows: 512 })) {
       if (!CREDENTIAL_KINDS.has(d.kind)) continue;
       const rec = await this.storage.getCanary(d.core);
       const sid = rec?.sessionId ?? (await this.storage.findSessionByTag(d.tag));
+      if (!rec && !sid) continue; // not issued by us: random text that passed the short MAC
       const ua = req.headers.get('user-agent') ?? '';
       const data = { core: d.core, kind: d.kind, issuedTo: sid, onAppRoute: true };
       const base = {
@@ -686,7 +725,7 @@ export class AgentTrap {
     if (!session) {
       identifiedBy = 'ip-ua';
       const bucket = Math.floor(now / this.config.limits.maxSessionAgeMs);
-      const id = `s${hashHex(`${this.secret}|${meta.ip}|${ua}|${bucket}`).slice(0, 23)}`;
+      const id = `s${hmacHex(this.secret, `sid|${meta.ip}|${ua}|${bucket}`).slice(0, 23)}`;
       session = await this.storage.getSession(id);
       if (session && now - session.createdAt > this.config.limits.maxSessionAgeMs)
         session = undefined;
@@ -696,14 +735,15 @@ export class AgentTrap {
     if (!session) {
       isNew = true;
       const bucket = Math.floor(now / this.config.limits.maxSessionAgeMs);
-      const id = `s${hashHex(`${this.secret}|${meta.ip}|${ua}|${bucket}`).slice(0, 23)}`;
+      const id = `s${hmacHex(this.secret, `sid|${meta.ip}|${ua}|${bucket}`).slice(0, 23)}`;
       session = this.newSession(id, meta, ua, req, now);
     }
     session.identifiedBy = identifiedBy;
     if (!session.ips.includes(meta.ip)) pushBounded(session.ips, meta.ip, 50);
-    if (!session.userAgents.includes(ua)) pushBounded(session.userAgents, ua, 20);
+    const storedUa = ua.slice(0, 512);
+    if (!session.userAgents.includes(storedUa)) pushBounded(session.userAgents, storedUa, 20);
     session.ip = meta.ip;
-    session.userAgent = ua;
+    session.userAgent = storedUa;
     if (meta.tls) session.tls = meta.tls;
     const setCookie = cookieId !== session.id;
     return { session, isNew, setCookie };
@@ -728,7 +768,7 @@ export class AgentTrap {
     return {
       id,
       tag: deriveTag(this.secret, id),
-      seed: hashHex(`${this.secret}:seed:${id}`),
+      seed: hmacHex(this.secret, `seed|${id}`),
       createdAt: now,
       lastSeenAt: now,
       ip: meta.ip,
@@ -814,7 +854,7 @@ export class AgentTrap {
             sessionId: session.id,
             tag: session.tag,
             issuedAt: this.now(),
-            path: normalizePath(url.pathname),
+            path: normalizePath(url.pathname).slice(0, 512),
           });
         return token;
       },

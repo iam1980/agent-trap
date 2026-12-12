@@ -79,3 +79,12 @@ export function text(
 ): PageResult {
   return { status, body, contentType: TEXT, node, ...extra };
 }
+
+/** decodeURIComponent that never throws on malformed attacker input. */
+export function safeDecode(s: string): string {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s;
+  }
+}

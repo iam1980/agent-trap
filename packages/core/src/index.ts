@@ -46,3 +46,14 @@ export { routePage, robotsLines } from './maze.js';
 export { Rng, hash32, hash128, hashHex, pageRng } from './prng.js';
 export type * from './types.js';
 export type { PageContext, PageResult } from './pages/context.js';
+export {
+  sharedSiteProfile,
+  probeCandidates,
+  applyProbe,
+  SHARED_SITE_MOUNTS,
+  SHARED_SITE_EXCLUDES,
+} from './profile.js';
+export type { ProbeCandidate } from './profile.js';
+export { hmacHex } from './canary.js';
+export { SqliteStorage, loadPersistedState, nodeBuiltin } from './node.js';
+export type { PersistedState } from './node.js';

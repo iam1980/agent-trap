@@ -133,3 +133,59 @@ describe('robustness', () => {
     );
   });
 });
+
+describe('security review regressions', () => {
+  it.each([
+    ['express 5', express5],
+    ['express 4', express4 as unknown as typeof express5],
+  ])(
+    '%s: handlers mounted with app.use own their path (Apollo-style /graphql)',
+    async (_n, express) => {
+      const app = express();
+      app.use(agentTrap({ secret: SECRET, delay: { minMs: 0, maxMs: 0 } }, { sinks: [] }));
+      app.use(
+        '/graphql',
+        express.json(),
+        (req, res) => void res.json({ real: true, body: req.body }),
+      );
+      const r = await request(app).post('/graphql').send({ query: '{ x }' });
+      expect(r.body).toEqual({ real: true, body: { query: '{ x }' } });
+      expect((await request(app).get('/.env')).text).toContain('AWS_ACCESS_KEY_ID');
+    },
+  );
+
+  it('an allowlisted POST to a trap path still reaches the app with its full body', async () => {
+    const app = express5();
+    app.use(
+      agentTrap(
+        {
+          secret: SECRET,
+          delay: { minMs: 0, maxMs: 0 },
+          allowlist: { userAgents: ['^MyMonitor'] },
+        },
+        { sinks: [] },
+      ),
+    );
+    app.use(express5.text({ limit: '2mb', type: '*/*' }));
+    app.post(
+      '/wp-login.php',
+      (req, res) => void res.send(`app got ${(req.body as string).length} bytes`),
+    );
+    const big = 'x'.repeat(1_000_000);
+    const r = await request(app)
+      .post('/wp-login.php')
+      .set('User-Agent', 'MyMonitor/1')
+      .set('Content-Type', 'text/plain')
+      .send(big);
+    expect(r.text).toBe('app got 1000000 bytes');
+  });
+
+  it('a malformed Host header falls through to the app instead of a 500', async () => {
+    const mw = agentTrap({ secret: SECRET, delay: { minMs: 0, maxMs: 0 } }, { sinks: [] });
+    const server = http.createServer((req, res) => {
+      req.headers.host = 'x:99999';
+      mw(req, res, () => res.end('app'));
+    });
+    expect((await request(server).get('/.env')).text).toBe('app');
+  });
+});

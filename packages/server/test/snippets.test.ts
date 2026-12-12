@@ -1,18 +1,20 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { combinedRegexSource, createAgentTrap } from '@agent-trap/core';
+import { combinedRegexSource, createAgentTrap, sharedSiteProfile } from '@agent-trap/core';
 import { parse as parseYaml } from 'yaml';
-import { snippet } from '../src/snippets.js';
+import { SHARED_NOTE, snippet } from '../src/snippets.js';
 
 const deploy = (p: string) =>
   readFileSync(new URL(`../../../deploy/${p}`, import.meta.url), 'utf8');
-const trap = createAgentTrap({ secret: 'x'.repeat(16) }, { sinks: [] });
+const trap = createAgentTrap(sharedSiteProfile({ secret: 'x'.repeat(16) }), { sinks: [] });
 
 describe('proxy snippets', () => {
   it('committed deploy snippets match the default config (regenerate with `pnpm snippets`)', () => {
-    expect(deploy('nginx/agent-trap.locations.conf')).toBe(snippet('nginx', trap));
-    expect(deploy('caddy/agent-trap.caddy')).toBe(snippet('caddy', trap));
-    expect(deploy('traefik/agent-trap.yml')).toBe(snippet('traefik', trap));
+    expect(deploy('nginx/agent-trap.locations.conf')).toBe(
+      snippet('nginx', trap, undefined, SHARED_NOTE),
+    );
+    expect(deploy('caddy/agent-trap.caddy')).toBe(snippet('caddy', trap, undefined, SHARED_NOTE));
+    expect(deploy('traefik/agent-trap.yml')).toBe(snippet('traefik', trap, undefined, SHARED_NOTE));
   });
 
   it('every snippet embeds the exact engine regex', () => {

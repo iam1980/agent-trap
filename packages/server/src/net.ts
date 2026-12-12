@@ -69,7 +69,9 @@ export function resolveClient(
   if (ja4) tls.ja4 = ja4.slice(0, 128);
   if (version) tls.version = version.slice(0, 32);
   if (cipher) tls.cipher = cipher.slice(0, 128);
-  return Object.keys(tls).length ? { ip, tls } : { ip };
+  const meta: RequestMeta = ip !== direct ? { ip, forwarded: true } : { ip };
+  if (Object.keys(tls).length) meta.tls = tls;
+  return meta;
 }
 
 /** Node headers → Fetch Headers, minus hop-by-hop and proxy-added headers. */

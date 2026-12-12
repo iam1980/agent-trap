@@ -1,12 +1,12 @@
-import { randomBytes } from 'node:crypto';
 import dns from 'node:dns/promises';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import http, { type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join, resolve } from 'node:path';
 import { Readable } from 'node:stream';
 import {
+  loadPersistedState,
   MemoryStorage,
+  type PersistedState,
   consoleJsonSink,
   createAgentTrap,
   type AgentTrap,
@@ -18,7 +18,8 @@ import { nodeSinkFromSpec } from '@agent-trap/sinks/node';
 import { adminHandler } from './admin.js';
 import type { LoadedConfig } from './config.js';
 import { Metrics } from './metrics.js';
-import { resolveClient, toFetchHeaders } from './net.js';
+import { isTrusted, resolveClient, stripMappedPrefix, toFetchHeaders } from './net.js';
+import { resolvePaths } from './paths.js';
 import { proxyRequest } from './proxy.js';
 import { SqliteStorage } from './sqlite.js';
 
@@ -36,6 +37,8 @@ export interface StartOptions {
   log?: (msg: string) => void;
   extraSinks?: EventSink[];
   dns?: DnsResolver;
+  /** fetch used to probe the real app (tests). */
+  probeFetch?: typeof fetch;
   /** Override the clock/sleep (tests). */
   sleep?: (ms: number) => Promise<void>;
 }
@@ -51,26 +54,24 @@ export const nodeDns: DnsResolver = {
   },
 };
 
-/** Use the configured secret, else persist a generated one in the data dir. */
-export function resolveSecret(cfg: LoadedConfig, log: (m: string) => void): string | undefined {
-  if (cfg.core.secret) return cfg.core.secret;
-  const dir = resolve(cfg.server.dataDir);
-  const file = join(dir, 'secret');
-  try {
-    if (existsSync(file)) {
-      const s = readFileSync(file, 'utf8').trim();
-      if (s.length >= 16) return s;
-    }
-    mkdirSync(dir, { recursive: true });
-    const s = randomBytes(32).toString('hex');
-    writeFileSync(file, s + '\n', { mode: 0o600 });
-    log(
-      `agent-trap: generated a secret and stored it in ${file} (set AGENT_TRAP_SECRET to manage it yourself)`,
-    );
-    return s;
-  } catch {
-    return undefined;
-  }
+/** Secret + admin token: configured values win, else generated once and kept in the data dir. */
+export function resolveSecrets(
+  cfg: LoadedConfig,
+): PersistedState & { secret?: string; adminToken?: string } {
+  const state = loadPersistedState(cfg.server.dataDir);
+  return {
+    ...state,
+    ...(cfg.core.secret ? { secret: cfg.core.secret } : {}),
+    ...(cfg.server.admin.token ? { adminToken: cfg.server.admin.token } : {}),
+    created: state.created.filter((c) =>
+      c === 'secret' ? !cfg.core.secret : !cfg.server.admin.token,
+    ),
+  };
+}
+
+/** Back-compat helper used by the CLI. */
+export function resolveSecret(cfg: LoadedConfig): string | undefined {
+  return resolveSecrets(cfg).secret;
 }
 
 export function openStorage(cfg: LoadedConfig, log: (m: string) => void): TrapStorage {
@@ -112,7 +113,13 @@ export async function startServer(
 ): Promise<RunningServer> {
   const log = opts.log ?? ((m: string) => console.error(m));
   const storage = openStorage(cfg, log);
-  const secret = resolveSecret(cfg, log);
+  const secrets = resolveSecrets(cfg);
+  const secret = secrets.secret;
+  const adminToken = secrets.adminToken;
+  if (secrets.created.includes('secret'))
+    log(
+      `agent-trap: generated a secret in ${secrets.dir}/secret (set AGENT_TRAP_SECRET to manage it yourself)`,
+    );
   const sqlite = storage instanceof SqliteStorage ? storage : undefined;
   const metrics = new Metrics((): Record<string, number> =>
     sqlite ? { agent_trap_sessions_stored: sqlite.sessionCount() } : {},
@@ -133,8 +140,25 @@ export async function startServer(
     ...(opts.extraSinks ?? []),
   ];
 
+  const coreForTrap = {
+    ...cfg.core,
+    allowlist: {
+      ...cfg.core.allowlist,
+      trustForwardedIp: cfg.core.allowlist.trustForwardedIp || cfg.trustProxyExplicit,
+    },
+  };
+  const paths = await resolvePaths(
+    coreForTrap,
+    cfg.server.pathProfile,
+    cfg.server.appUrl ?? cfg.server.upstream,
+    {
+      log,
+      ...(opts.probeFetch ? { fetch: opts.probeFetch } : {}),
+    },
+  );
+  log(`agent-trap: paths: ${paths.summary}`);
   const trap = createAgentTrap(
-    { ...cfg.core, ...(secret ? { secret } : {}) },
+    { ...paths.config, ...(secret ? { secret } : {}) },
     {
       storage,
       sinks,
@@ -168,7 +192,13 @@ export async function startServer(
     if (out) return writeResponse(res, out);
     if (upstream) {
       metrics.inc('agent_trap_proxied_total');
-      return proxyRequest(upstream, req, res, meta.ip);
+      return proxyRequest(
+        upstream,
+        req,
+        res,
+        meta.ip,
+        isTrusted(stripMappedPrefix(req.socket.remoteAddress ?? ''), trusted),
+      );
     }
     res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' }).end('Not Found\n');
   };
@@ -187,7 +217,7 @@ export async function startServer(
   let admin: Server | undefined;
   let adminPort: number | undefined;
   if (cfg.server.admin.enabled) {
-    const handler = adminHandler(trap, metrics, cfg.server.admin.token, {
+    const handler = adminHandler(trap, metrics, adminToken, {
       dashboard: cfg.server.dashboard.enabled,
     });
     admin = http.createServer((req, res) => {
@@ -197,9 +227,18 @@ export async function startServer(
       });
     });
     adminPort = await listen(admin, cfg.server.admin.port, cfg.server.admin.host);
-    if (!cfg.server.admin.token)
+    if (!adminToken)
       log(
-        `agent-trap: admin API on :${adminPort} has no token — do not publish this port (set AGENT_TRAP_ADMIN_TOKEN)`,
+        `agent-trap: admin API on :${adminPort} has NO token (data dir not writable) — do not publish this port; set AGENT_TRAP_ADMIN_TOKEN`,
+      );
+    else if (secrets.created.includes('adminToken'))
+      // Shown once, on the first start only; it stays in the data dir.
+      log(
+        `agent-trap: dashboard → http://localhost:${adminPort}/  (user: anything, password: ${adminToken})  saved in ${secrets.dir}/admin-token`,
+      );
+    else if (!cfg.server.admin.token)
+      log(
+        `agent-trap: dashboard → http://localhost:${adminPort}/  (password in ${secrets.dir}/admin-token)`,
       );
   }
 

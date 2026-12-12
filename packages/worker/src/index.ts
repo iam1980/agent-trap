@@ -130,11 +130,11 @@ export function agentTrapWorker<Env = Record<string, unknown>>(
     async fetch(request, env, ctx) {
       let out: Response | null = null;
       try {
-        // Keep the original body available for the fallback.
         const meta = clientInfo(request, env);
         // Alert deliveries continue after the response instead of delaying it.
         if (ctx) meta.waitUntil = (p) => ctx.waitUntil(p);
-        out = await getTrap(env).handle(request.clone(), meta);
+        const trap = getTrap(env);
+        out = await trap.handle(trap.requestForTrap(request), meta);
       } catch (e) {
         console.error('agent-trap:', e); // fail open: never break the site
       }
@@ -169,7 +169,7 @@ export function createFetchHandler(
   const handler = async (request: Request, meta: RequestMeta) => {
     let out: Response | null = null;
     try {
-      out = await trap.handle(request.clone(), meta);
+      out = await trap.handle(trap.requestForTrap(request), meta);
     } catch (e) {
       console.error('agent-trap:', e);
     }

@@ -6,6 +6,12 @@ export interface RequestMeta {
   ip: string;
   /** TLS fingerprints if the platform exposes them (e.g. Cloudflare). */
   tls?: { ja3?: string; ja4?: string; version?: string; cipher?: string };
+  /**
+   * True when `ip` came from a forwarding header (X-Forwarded-For...) rather than
+   * the connection or a platform-guaranteed source. Such IPs can be spoofed, so
+   * they only grant allowlist access with `allowlist.trustForwardedIp`.
+   */
+  forwarded?: boolean;
   /** Platform extras (ASN, country...). Stored verbatim. */
   extra?: Record<string, string | number | undefined>;
   /**

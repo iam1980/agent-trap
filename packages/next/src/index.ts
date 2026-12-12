@@ -11,8 +11,11 @@
  */
 import { sinksFromEnv } from '@agent-trap/sinks';
 import {
+  SHARED_SITE_EXCLUDES,
+  SHARED_SITE_MOUNTS,
   consoleJsonSink,
   createAgentTrap,
+  sharedSiteProfile,
   type AgentTrap,
   type AgentTrapConfigInput,
   type AgentTrapDeps,
@@ -27,27 +30,13 @@ export type { RedisRestOptions } from './redis.js';
  * lives under "/_" prefixes (App Router folders starting with "_" are private
  * and can never be routes) and entry paths that apps commonly use are off.
  */
-export const NEXT_SAFE_MOUNTS = {
-  auth: '/_auth',
-  admin: '/_admin',
-  api: '/_api/internal',
-  backup: '/_backup',
-  debug: '/_debug',
-  audit: '/_audit',
-} as const;
-
-export const NEXT_SAFE_EXCLUDES = [
-  '/login',
-  '/admin',
-  '/admin/*',
-  '/admin/login',
-  '/console',
-  '/console/*',
-  '/internal/*',
-  '/graphql',
-  '/mcp',
-  '/config.json',
-];
+/**
+ * Next cannot tell the trap which routes the app owns, so by default the maze
+ * lives under "/_" prefixes (App Router folders starting with "_" are private
+ * and can never be routes) and entry paths that apps commonly use are off.
+ */
+export const NEXT_SAFE_MOUNTS = SHARED_SITE_MOUNTS;
+export const NEXT_SAFE_EXCLUDES = SHARED_SITE_EXCLUDES;
 
 export interface AgentTrapNextOptions extends AgentTrapDeps {
   /** Use the conservative path set described above (default true). */
@@ -68,16 +57,7 @@ export type AgentTrapProxy = ((request: Request) => Promise<Response | undefined
   trap: AgentTrap;
 };
 
-export function withSafeDefaults(config: AgentTrapConfigInput): AgentTrapConfigInput {
-  return {
-    ...config,
-    paths: {
-      ...(config.paths ?? {}),
-      mounts: { ...NEXT_SAFE_MOUNTS, ...(config.paths?.mounts ?? {}) },
-      exclude: [...NEXT_SAFE_EXCLUDES, ...(config.paths?.exclude ?? [])],
-    },
-  };
-}
+export const withSafeDefaults = sharedSiteProfile;
 
 export function defaultClientIp(request: Request): string {
   const xff = request.headers.get('x-forwarded-for');
@@ -102,8 +82,12 @@ export function agentTrapProxy(
   const handler = async (request: Request): Promise<Response | undefined> => {
     if (skip?.(request)) return undefined;
     try {
-      const meta: RequestMeta = { ip: getClientIp(request) };
-      const out = await trap.handle(request.clone(), meta);
+      // The default IP comes from X-Forwarded-For: spoofable unless a platform sets it.
+      const meta: RequestMeta = {
+        ip: getClientIp(request),
+        ...(options.getClientIp ? {} : { forwarded: true }),
+      };
+      const out = await trap.handle(trap.requestForTrap(request), meta);
       return out ?? undefined;
     } catch (e) {
       report(e); // fail open

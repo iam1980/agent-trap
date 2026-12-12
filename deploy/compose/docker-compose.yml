@@ -21,6 +21,8 @@ services:
       # Optional: if unset, a secret is generated once and kept in the data volume.
       AGENT_TRAP_SECRET: ${AGENT_TRAP_SECRET:-}
       AGENT_TRAP_ADMIN_TOKEN: ${AGENT_TRAP_ADMIN_TOKEN:-}
+      # Must match the committed proxy snippets (generated with the shared-site profile).
+      AGENT_TRAP_PATH_PROFILE: shared
     volumes:
       - agent-trap-data:/data
       - ./agent-trap.config.yaml:/app/agent-trap.config.yaml:ro

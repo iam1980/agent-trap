@@ -4,14 +4,16 @@ import { parseArgs } from 'node:util';
 import { MemoryStorage, createAgentTrap } from '@agent-trap/core';
 import { loadConfig } from './config.js';
 import { openStorage, resolveSecret, startServer } from './server.js';
-import { snippet, type SnippetKind } from './snippets.js';
+import { resolvePaths } from './paths.js';
+import { SHARED_NOTE, snippet, type SnippetKind } from './snippets.js';
 
 const HELP = `agent-trap — deception kit for AI-agent attackers
 
 Usage:
   agent-trap [serve]                      start the trap server (default)
-  agent-trap snippet <nginx|caddy|traefik> [--upstream URL]
+  agent-trap snippet <nginx|caddy|traefik> [--app-url URL] [--upstream URL]
                                           print a reverse-proxy snippet for the trap paths
+                                          (--app-url: probe your app and keep every free path)
   agent-trap paths                        list active trap path patterns
   agent-trap robots                       print Disallow lines to merge into robots.txt
   agent-trap canary check <token|text|->  find which session a token was issued to ("-" reads stdin)
@@ -31,6 +33,7 @@ async function main(argv: string[]): Promise<number> {
     options: {
       config: { type: 'string', short: 'c' },
       upstream: { type: 'string' },
+      'app-url': { type: 'string' },
       'min-score': { type: 'string' },
       limit: { type: 'string' },
       help: { type: 'boolean', short: 'h' },
@@ -47,7 +50,7 @@ async function main(argv: string[]): Promise<number> {
   // Offline commands build an engine without network listeners.
   const offline = (persistent: boolean) => {
     const storage = persistent ? openStorage(cfg, (m) => console.error(m)) : new MemoryStorage();
-    const secret = resolveSecret(cfg, quiet);
+    const secret = resolveSecret(cfg);
     return createAgentTrap(
       { ...cfg.core, ...(secret ? { secret } : {}) },
       { storage, sinks: [], warn: quiet },
@@ -68,11 +71,27 @@ async function main(argv: string[]): Promise<number> {
       const kind = rest[0] as SnippetKind | undefined;
       if (!kind || !['nginx', 'caddy', 'traefik'].includes(kind)) {
         console.error(
-          'usage: agent-trap snippet <nginx|caddy|traefik> [--upstream http://agent-trap:8080]',
+          'usage: agent-trap snippet <nginx|caddy|traefik> [--app-url http://my-app:3000] [--upstream http://agent-trap:8080]',
         );
         return 2;
       }
-      process.stdout.write(snippet(kind, offline(false), values.upstream));
+      // Snippets serve a domain shared with a real app: probe it if we can, else be conservative.
+      const appUrl = values['app-url'];
+      const profile = appUrl ? 'auto' : cfg.server.pathProfile === 'full' ? 'full' : 'shared';
+      const { config, summary } = await resolvePaths(cfg.core, profile, appUrl, {
+        log: (m) => console.error(m),
+      });
+      console.error(`agent-trap: ${summary}`);
+      const trap = createAgentTrap(
+        { ...config, secret: 'snippet-only-secret-xxxxx' },
+        { sinks: [], warn: quiet },
+      );
+      const note = appUrl
+        ? `Paths: probed from ${new URL(appUrl).origin}. Run the container with AGENT_TRAP_APP_URL=${appUrl} so it makes the same choice.`
+        : profile === 'shared'
+          ? SHARED_NOTE
+          : 'Paths: full set (pathProfile: full).';
+      process.stdout.write(snippet(kind, trap, values.upstream, note));
       return 0;
     }
     case 'paths':

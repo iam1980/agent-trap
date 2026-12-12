@@ -1,7 +1,7 @@
 import { createSocket } from 'node:dgram';
 import { mkdtempSync, readFileSync, existsSync } from 'node:fs';
 import http from 'node:http';
-import { createServer as createTcpServer } from 'node:net';
+import { createServer as createTcpServer, type Socket } from 'node:net';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -272,5 +272,55 @@ describe('configuration from env', () => {
 
   it('rejects malformed specs', () => {
     expect(() => specsFromEnv({ AGENT_TRAP_SYSLOG_URL: 'http://nope' })).toThrow();
+  });
+});
+
+describe('security review regressions (node sinks)', () => {
+  it('syslog TCP never buffers without limit when the collector stops reading', async () => {
+    const sockets: Socket[] = [];
+    const srv = createTcpServer((c) => {
+      c.pause(); // accepts, never reads: a hung collector
+      sockets.push(c);
+    });
+    await new Promise<void>((ok) => srv.listen(0, '127.0.0.1', ok));
+    const sink = syslogSink({
+      url: `tcp://127.0.0.1:${(srv.address() as AddressInfo).port}`,
+      maxQueuedBytes: 200_000,
+    });
+    const big = alert({ userAgent: 'x'.repeat(4000) });
+    sink.emit(big);
+    await new Promise((r) => setTimeout(r, 100)); // connected
+    for (let i = 0; i < 15_000; i++) sink.emit(big); // ~60 MB offered, far more than OS buffers
+    const { queuedBytes, dropped } = sink.stats();
+    expect(queuedBytes).toBeLessThan(200_000 + 10_000);
+    expect(dropped).toBeGreaterThan(0);
+    sink.close();
+    for (const s of sockets) s.destroy();
+    srv.close();
+  });
+
+  it('honours maxPerMinute for file sinks, and creates files owner-only', async () => {
+    const { statSync } = await import('node:fs');
+    const path = join(mkdtempSync(join(tmpdir(), 'at-file-')), 'e.jsonl');
+    const s = fileSink({ path, maxPerMinute: 3 });
+    for (let i = 0; i < 10; i++) s.emit(alert());
+    expect(readFileSync(path, 'utf8').trim().split('\n')).toHaveLength(3);
+    expect(statSync(path).mode & 0o077).toBe(0);
+  });
+
+  it('syslog UDP truncates oversized events instead of failing', async () => {
+    const sock = createSocket('udp4');
+    await new Promise<void>((ok) => sock.bind(0, '127.0.0.1', ok));
+    const got = new Promise<number>((ok) => sock.once('message', (m) => ok(m.length)));
+    const errors: unknown[] = [];
+    const sink = syslogSink({
+      url: `udp://127.0.0.1:${sock.address().port}`,
+      onError: (e) => errors.push(e),
+    });
+    sink.emit(alert({ userAgent: 'y'.repeat(100_000) }));
+    expect(await got).toBeLessThanOrEqual(8000);
+    expect(errors).toHaveLength(0);
+    sink.close();
+    sock.close();
   });
 });

@@ -10,7 +10,6 @@
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { TLSSocket } from 'node:tls';
-import { Readable } from 'node:stream';
 import { sinksFromEnv } from '@agent-trap/sinks';
 import {
   consoleJsonSink,
@@ -114,12 +113,16 @@ export function routeMatches(stack: Layer[], path: string, depth = 0): boolean {
     }
     if (!m) continue;
     if (layer.route) return true;
+    const prefix =
+      typeof m === 'object' && typeof m.path === 'string' ? m.path : (layer.path ?? '');
     const child = childStack(layer);
     if (child) {
-      const prefix =
-        typeof m === 'object' && typeof m.path === 'string' ? m.path : (layer.path ?? '');
       const rest = path.slice(prefix.length) || '/';
       if (routeMatches(child, rest.startsWith('/') ? rest : `/${rest}`, depth + 1)) return true;
+    } else if (prefix && prefix !== '/') {
+      // A handler mounted on a path, e.g. app.use('/graphql', apolloMiddleware) or
+      // app.use('/assets', express.static(...)): the app owns everything below it.
+      return true;
     }
   }
   return false;
@@ -169,6 +172,21 @@ function rebuildParsedBody(req: ExpressLikeRequest): string | undefined {
   return JSON.stringify(b);
 }
 
+function lazyBody(req: IncomingMessage): ReadableStream<Uint8Array> {
+  let it: AsyncIterator<Buffer> | undefined;
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      it ??= req[Symbol.asyncIterator]() as AsyncIterator<Buffer>;
+      const { value, done } = await it.next();
+      if (done) controller.close();
+      else controller.enqueue(new Uint8Array(value));
+    },
+    async cancel() {
+      await it?.return?.();
+    },
+  });
+}
+
 export function toFetchRequest(req: ExpressLikeRequest, withBody: boolean): Request {
   const host = req.headers.host ?? 'localhost';
   const proto = req.protocol ?? ((req.socket as Partial<TLSSocket>).encrypted ? 'https' : 'http');
@@ -187,7 +205,10 @@ export function toFetchRequest(req: ExpressLikeRequest, withBody: boolean): Requ
       headers.delete('content-length');
       init.body = parsed;
     } else if (!req.readableEnded) {
-      init.body = Readable.toWeb(req) as ReadableStream;
+      // Lazy: nothing is read from the socket unless the trap actually reads the body
+      // (Readable.toWeb starts consuming immediately, which would starve the app when
+      // the trap steps aside, e.g. for an allowlisted client).
+      init.body = lazyBody(req);
       init.duplex = 'half';
     }
   }
@@ -220,7 +241,13 @@ export function agentTrap(
   const reportError = onError ?? ((e: unknown) => console.error('agent-trap:', e));
 
   const middleware = ((req: ExpressLikeRequest, res: ServerResponse, next: Next) => {
-    const path = new URL(req.originalUrl ?? req.url ?? '/', 'http://x').pathname;
+    let path: string;
+    let request: Request;
+    try {
+      path = new URL(req.originalUrl ?? req.url ?? '/', 'http://x').pathname;
+    } catch {
+      return next(); // unparseable URL: leave it to the app
+    }
     const isTrap = trap.isTrapPath(path);
     const shadowed = isTrap && respectAppRoutes && appHandles(req.app, path);
     const meta: RequestMeta = { ip: getClientIp ? getClientIp(req) : defaultIp(req) };
@@ -229,7 +256,11 @@ export function agentTrap(
 
     // For non-trap (or shadowed) paths we still let the engine observe headers
     // (robots.txt fetches, canary credentials used against real routes).
-    const request = toFetchRequest(req, isTrap && !shadowed);
+    try {
+      request = toFetchRequest(req, isTrap && !shadowed);
+    } catch {
+      return next(); // e.g. a malformed Host header: never turn this into a 500 for the app
+    }
     const run = shadowed
       ? trap.observe(request, meta).then(() => null)
       : trap.handle(request, meta);

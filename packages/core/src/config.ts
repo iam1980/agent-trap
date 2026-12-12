@@ -130,6 +130,11 @@ export const configSchema = z
         ips: z.array(z.string()).default([]),
         /** Regex sources matched against User-Agent. */
         userAgents: z.array(z.string()).default([]),
+        /**
+         * Let IPs taken from forwarding headers match `ips` / `verifiedBots`.
+         * Off by default: anyone who can reach a trusted proxy can spoof them.
+         */
+        trustForwardedIp: z.boolean().default(false),
         /** Search engines verified via reverse + forward DNS. */
         verifiedBots: z
           .array(z.enum(['googlebot', 'bingbot', 'applebot']))

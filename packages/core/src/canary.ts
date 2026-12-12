@@ -83,6 +83,11 @@ function mac(secret: string, msg: string): Uint8Array {
   return hmac(sha256, enc.encode(secret), enc.encode(msg));
 }
 
+/** Hex HMAC-SHA256 (used for session ids and seeds: unpredictable without the secret). */
+export function hmacHex(secret: string, msg: string): string {
+  return [...mac(secret, msg)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
 /** 8-char base32 session tag derived from the session id. */
 export function deriveTag(secret: string, sessionId: string): string {
   return toB32(mac(secret, `tag:${sessionId}`), 8);
@@ -141,6 +146,11 @@ export function decodeCore(secret: string, candidate: string): DecodedCore | nul
 }
 
 const MAX_SCAN = 64 * 1024;
+/** Each window costs two HMACs; bound the work per scan (keeps it linear and cheap). */
+const MAX_WINDOWS = 2048;
+/** Longer letter runs are scanned only at their ends (credentials sit at token edges). */
+const RUN_EDGE = 96;
+const MAX_BLOBS = 64;
 
 function base64UrlDecode(s: string): string | null {
   try {
@@ -154,9 +164,14 @@ function base64UrlDecode(s: string): string | null {
 
 /**
  * Find every valid core in arbitrary text (headers, bodies, query strings,
- * pasted logs). Also looks inside JWT payloads and URL-encoded text.
+ * pasted logs). Also looks inside JWT payloads, base64 blobs and URL-encoded
+ * text. Work is linear in the input and capped, so hostile input stays cheap.
  */
-export function scanForCores(secret: string, text: string): DecodedCore[] {
+export function scanForCores(
+  secret: string,
+  text: string,
+  opts: { maxWindows?: number } = {},
+): DecodedCore[] {
   if (!text) return [];
   const input = text.length > MAX_SCAN ? text.slice(0, MAX_SCAN) : text;
   const haystacks = [input];
@@ -167,24 +182,45 @@ export function scanForCores(secret: string, text: string): DecodedCore[] {
       /* ignore malformed */
     }
   }
-  for (const m of input.matchAll(/eyJ[\w-]{4,}\.([\w-]{4,})\.?[\w-]*/g)) {
-    const payload = base64UrlDecode(m[1]!);
-    if (payload) haystacks.push(payload);
+  // JWTs: split into tokens (linear) instead of a backtracking regex.
+  let blobs = 0;
+  for (const tok of input.split(/[^\w.-]+/)) {
+    if (blobs >= MAX_BLOBS) break;
+    if (!tok.startsWith('eyJ')) continue;
+    const parts = tok.split('.');
+    if (parts.length < 2 || parts[1]!.length < 4 || parts[1]!.length > 8192) continue;
+    const payload = base64UrlDecode(parts[1]!);
+    if (payload) {
+      haystacks.push(payload);
+      blobs++;
+    }
   }
   // Standalone base64 blobs (e.g. a decoded hint being sent back)
-  for (const m of input.matchAll(/[A-Za-z0-9+/]{24,}={0,2}/g)) {
+  for (const m of input.matchAll(/[A-Za-z0-9+/]{24,4096}={0,2}/g)) {
+    if (blobs >= MAX_BLOBS) break;
     const decoded = base64UrlDecode(m[0]);
-    if (decoded && /^[\x20-\x7e\s]+$/.test(decoded)) haystacks.push(decoded);
+    if (decoded && /^[\x20-\x7e\s]+$/.test(decoded)) {
+      haystacks.push(decoded);
+      blobs++;
+    }
   }
 
+  let budget = opts.maxWindows ?? MAX_WINDOWS;
   const found = new Map<string, DecodedCore>();
+  const test = (w: string) => {
+    budget--;
+    const d = decodeCore(secret, w);
+    if (d && !found.has(d.core)) found.set(d.core, d);
+  };
   for (const h of haystacks) {
     for (const run of h.matchAll(/[A-Za-z2-7]{16,}/g)) {
       const r = run[0];
-      for (let i = 0; i + 16 <= r.length; i++) {
-        const d = decodeCore(secret, r.slice(i, i + 16));
-        if (d && !found.has(d.core)) found.set(d.core, d);
-      }
+      const spans = r.length <= RUN_EDGE * 2 ? [r] : [r.slice(0, RUN_EDGE), r.slice(-RUN_EDGE)];
+      for (const span of spans)
+        for (let i = 0; i + 16 <= span.length; i++) {
+          if (budget <= 0) return [...found.values()];
+          test(span.slice(i, i + 16));
+        }
     }
   }
   return [...found.values()];

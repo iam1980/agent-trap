@@ -40,6 +40,15 @@ export const serverSchema = z
      * so agent-trap can sit in front of the app instead of behind a proxy.
      */
     upstream: z.string().url().optional(),
+    /**
+     * Which trap paths to serve. "auto" (default): probe the real app at
+     * `appUrl`/`upstream` and keep every trap path it does not serve, or the full
+     * set when there is no app (decoy host). "shared": conservative set for an app
+     * that cannot be probed. "full": everything.
+     */
+    pathProfile: z.enum(['auto', 'full', 'shared']).default('auto'),
+    /** The real app's URL, for probing only (when a reverse proxy does the routing). */
+    appUrl: z.string().url().optional(),
     /** Peers whose X-Forwarded-For / X-Real-IP / TLS headers are believed. */
     trustProxy: z.array(z.string()).default(DEFAULT_TRUSTED_PROXIES),
     storage: z
@@ -74,6 +83,8 @@ export type ServerConfig = z.output<typeof serverSchema>;
 export interface LoadedConfig {
   core: AgentTrapConfig;
   server: ServerConfig;
+  /** True when trustProxy was set explicitly (file or env), not left at its default. */
+  trustProxyExplicit: boolean;
   /** Config file used, if any. */
   file?: string;
 }
@@ -139,6 +150,8 @@ export function loadConfig(
   set('AGENT_TRAP_ADMIN_TOKEN', (v) => (sub('admin').token = v));
   set('AGENT_TRAP_ADMIN_ENABLED', (v) => (sub('admin').enabled = /^(1|true|yes|on)$/i.test(v)));
   set('AGENT_TRAP_UPSTREAM', (v) => (s.upstream = v));
+  set('AGENT_TRAP_APP_URL', (v) => (s.appUrl = v));
+  set('AGENT_TRAP_PATH_PROFILE', (v) => (s.pathProfile = v));
   set('AGENT_TRAP_TRUST_PROXY', (v) => (s.trustProxy = csv(v)));
   set('AGENT_TRAP_STORAGE', (v) => (sub('storage').type = v));
   set('AGENT_TRAP_DB_PATH', (v) => (sub('storage').path = v));
@@ -150,7 +163,9 @@ export function loadConfig(
 
   // Sinks from env vars are appended to the ones in the config file.
   s.sinks = [...((s.sinks as unknown[] | undefined) ?? []), ...specsFromEnv(env)];
+  // Explicitly configured proxies are trusted for allowlisting too (see allowlist.trustForwardedIp).
+  const trustProxyExplicit = s.trustProxy !== undefined;
   const server = serverSchema.parse(s);
   const core = parseConfig(coreRaw);
-  return { core, server, ...(file ? { file } : {}) };
+  return { core, server, trustProxyExplicit, ...(file ? { file } : {}) };
 }

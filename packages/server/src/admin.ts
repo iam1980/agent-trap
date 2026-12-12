@@ -111,12 +111,15 @@ export function adminHandler(
       });
     }
     if (path === '/api/sessions') {
-      const n = (k: string, d: number) => Number(url.searchParams.get(k) ?? d) || d;
+      const n = (k: string, d: number) => {
+        const v = Math.floor(Number(url.searchParams.get(k) ?? d));
+        return Number.isFinite(v) && v >= 0 ? v : d;
+      };
       return send(
         res,
         200,
         await trap.storage.listSessions({
-          limit: Math.min(n('limit', 50), 1000),
+          limit: Math.min(Math.max(n('limit', 50), 1), 1000),
           offset: n('offset', 0),
           minScore: n('minScore', 0),
         }),

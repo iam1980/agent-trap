@@ -13,7 +13,7 @@ export interface DnsResolver {
 export const VERIFIED_BOTS = {
   googlebot: {
     ua: /Googlebot|Google-InspectionTool|GoogleOther/i,
-    suffixes: ['.googlebot.com', '.google.com', '.googleusercontent.com'],
+    suffixes: ['.googlebot.com', '.google.com'],
   },
   bingbot: { ua: /bingbot|BingPreview/i, suffixes: ['.search.msn.com'] },
   applebot: { ua: /Applebot/i, suffixes: ['.applebot.apple.com'] },
@@ -121,10 +121,22 @@ export class Allowlist {
     this.uaRes = cfg.userAgents.map((s) => new RegExp(s, 'i'));
   }
 
-  async check(ip: string, userAgent: string, now = Date.now()): Promise<AllowDecision> {
-    for (const c of this.cfg.ips) if (ipInCidr(ip, c)) return { allowed: true, reason: `ip:${c}` };
+  /**
+   * @param ipTrusted false when the IP came from a spoofable forwarding header:
+   *   then only User-Agent rules apply (IP and verified-bot rules are skipped).
+   */
+  async check(
+    ip: string,
+    userAgent: string,
+    now = Date.now(),
+    ipTrusted = true,
+  ): Promise<AllowDecision> {
+    if (ipTrusted)
+      for (const c of this.cfg.ips)
+        if (ipInCidr(ip, c)) return { allowed: true, reason: `ip:${c}` };
     for (const re of this.uaRes)
       if (re.test(userAgent)) return { allowed: true, reason: `ua:${re.source}` };
+    if (!ipTrusted) return { allowed: false };
     for (const name of this.cfg.verifiedBots as VerifiedBotName[]) {
       const bot = VERIFIED_BOTS[name];
       if (!bot || !bot.ua.test(userAgent)) continue;

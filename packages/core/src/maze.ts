@@ -4,7 +4,7 @@
  * so revisits are consistent and different sessions see different worlds.
  */
 import { normalizePath } from './routes.js';
-import { json, text, type PageContext, type PageResult } from './pages/context.js';
+import { esc, json, safeDecode, text, type PageContext, type PageResult } from './pages/context.js';
 import * as auth from './pages/auth.js';
 import * as admin from './pages/admin.js';
 import * as leaks from './pages/leaks.js';
@@ -112,6 +112,19 @@ export function routePage(ctx: PageContext, extras: RouteExtras): PageResult {
   return ctx.method === 'POST' ? auth.loginSubmit(ctx) : auth.loginPage(ctx);
 }
 
+/**
+ * Used when a generator throws on hostile input: a believable 500 with a stack
+ * trace (more bait, not a dead end), instead of a crash.
+ */
+export function errorPage(ctx: PageContext): PageResult {
+  const body = `<p>An unexpected error occurred while processing your request.</p>
+<pre>${esc(leaks.stackTrace(ctx, 'URIError: URI malformed'))}</pre>
+<p>Request id: <code>${ctx.rng.hex(16)}</code>. If this persists, check ${ctx.mounts.debug}/ for details.</p>`;
+  return {
+    ...layout(ctx, 'error-500', 'Internal Server Error', body, { status: 500, nav: false }),
+  };
+}
+
 function adminPage(ctx: PageContext, sub: string): PageResult {
   const [section = 'dashboard', a, b] = sub.split('/');
   switch (section) {
@@ -120,7 +133,7 @@ function adminPage(ctx: PageContext, sub: string): PageResult {
     case 'index.php':
       return admin.dashboard(ctx);
     case 'users':
-      return a ? admin.userDetail(ctx, decodeURIComponent(a)) : admin.usersList(ctx);
+      return a ? admin.userDetail(ctx, safeDecode(a)) : admin.usersList(ctx);
     case 'logs':
       return admin.logsPage(ctx);
     case 'settings':
@@ -130,7 +143,7 @@ function adminPage(ctx: PageContext, sub: string): PageResult {
     case 'backups':
       return admin.backupsPage(ctx);
     case 'superuser':
-      if (a === 'tables' && b) return admin.tableDump(ctx, decodeURIComponent(b));
+      if (a === 'tables' && b) return admin.tableDump(ctx, safeDecode(b));
       return admin.superuserPage(ctx);
     default:
       return admin.genericSection(ctx, section);

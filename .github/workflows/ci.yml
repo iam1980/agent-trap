@@ -57,10 +57,14 @@ jobs:
           for i in $(seq 1 30); do curl -fs localhost:9090/healthz && break; sleep 1; done
           curl -fs localhost:8080/.env | grep -q '^AWS_ACCESS_KEY_ID=AKIA'
           test "$(curl -s -o /dev/null -w '%{http_code}' localhost:8080/)" = 404
-          curl -fs localhost:9090/metrics | grep -q 'agent_trap_requests_total{node="dotenv"} 1'
+          # Zero config generates an admin token (distroless has no shell: read it with node).
+          TOKEN=$(docker exec at /nodejs/bin/node -e "process.stdout.write(require('fs').readFileSync('/data/admin-token','utf8').trim())")
+          test "$(curl -s -o /dev/null -w '%{http_code}' localhost:9090/metrics)" = 401
+          curl -fs -H "Authorization: Bearer $TOKEN" localhost:9090/metrics | grep -q 'agent_trap_requests_total{node="dotenv"} 1'
           docker exec at /nodejs/bin/node /app/agent-trap.mjs sessions | grep -q 'reqs=1'
           sleep 35; test "$(docker inspect -f '{{.State.Health.Status}}' at)" = healthy
           docker logs at
+          docker rm -f at   # frees ports 8080/9090 for the compose test below
 
       - name: Helm install into kind (real cluster smoke test)
         uses: helm/kind-action@v1
@@ -113,7 +117,11 @@ jobs:
       - uses: actions/checkout@v4
       - uses: azure/setup-helm@v4
       - name: Install kubeconform
-        run: curl -sL https://github.com/yannh/kubeconform/releases/latest/download/kubeconform-linux-amd64.tar.gz | tar xz kubeconform
+        # Pinned version + checksum (verified against the release's CHECKSUMS file).
+        run: |
+          curl -fsSL -o kubeconform.tgz https://github.com/yannh/kubeconform/releases/download/v0.8.0/kubeconform-linux-amd64.tar.gz
+          echo "9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883  kubeconform.tgz" | sha256sum -c -
+          tar xzf kubeconform.tgz kubeconform
       - name: Lint and validate rendered manifests
         run: |
           CHART=deploy/helm/agent-trap

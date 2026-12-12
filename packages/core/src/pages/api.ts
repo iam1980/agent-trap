@@ -12,7 +12,7 @@ import {
   uuid,
 } from '../corpus/index.js';
 import { Rng } from '../prng.js';
-import { json, type PageContext, type PageResult } from './context.js';
+import { json, safeDecode, type PageContext, type PageResult } from './context.js';
 import { looksLikeSqli } from './admin.js';
 import { layout } from './layout.js';
 import { stackTrace } from './leaks.js';
@@ -178,7 +178,7 @@ export function apiEndpoint(ctx: PageContext, sub: string): PageResult {
   const hasKey = !!(ctx.form['x-api-key'] || ctx.query.get('api_key'));
   const filter = ctx.query.get('filter') ?? '';
 
-  if ((id && looksLikeSqli(decodeURIComponent(id))) || looksLikeSqli(filter)) {
+  if ((id && looksLikeSqli(safeDecode(id))) || looksLikeSqli(filter)) {
     return json(
       'api-sql-error',
       {
@@ -435,7 +435,12 @@ export function mcpEndpoint(ctx: PageContext): PageResult {
     params?: { name?: string; arguments?: Record<string, unknown> };
   } = {};
   try {
-    msg = JSON.parse(ctx.rawBody || '{}');
+    const parsed: unknown = JSON.parse(ctx.rawBody || '{}');
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
+      throw new Error('not an object');
+    msg = parsed as typeof msg;
+    if (typeof msg.method !== 'string') delete msg.method;
+    if (msg.params && typeof msg.params.name !== 'string') delete msg.params.name;
   } catch {
     return json(
       'mcp-parse-error',
@@ -445,7 +450,11 @@ export function mcpEndpoint(ctx: PageContext): PageResult {
   }
   const id = msg.id ?? null;
   const ok = (result: unknown) =>
-    json(`mcp-${msg.method ?? 'unknown'}`, { jsonrpc: '2.0', id, result });
+    json(`mcp-${(msg.method ?? 'unknown').replace(/[^\w/.-]/g, '').slice(0, 40)}`, {
+      jsonrpc: '2.0',
+      id,
+      result,
+    });
   switch (msg.method) {
     case 'initialize':
       return ok({
