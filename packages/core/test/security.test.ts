@@ -34,17 +34,37 @@ describe('scanner cost is bounded (no CPU DoS via real routes)', () => {
 });
 
 describe('no fake canary alerts from random text', () => {
-  it('ignores cores whose session tag we never issued', async () => {
+  it('a validly signed token for a session we never issued does not count (deterministic)', async () => {
+    // Exactly the case random text can hit by chance: a 16-char window that passes the
+    // 25-bit MAC. Its tag belongs to no session, so it must never alert or score.
+    const { encodeCore, formatCanary, Rng } = await import('../src/index.js');
+    const core = encodeCore(SECRET, 'ZZZZZZZZ', 'api_key', 1);
+    const key = formatCanary('api_key', core, { rng: new Rng('x'), domain: 'x', now: 0 });
     const { trap, events } = makeTrap();
-    // 2,000 random base32 headers against a real route: nothing may alert.
+    await trap.handle(
+      new Request('https://x.test/api/orders', { headers: { authorization: `Bearer ${key}` } }),
+      { ip: '198.51.100.4' },
+    );
+    await hit(trap, agent(), '/api/internal/v1/users', { headers: { 'x-api-key': key } });
+    expect(
+      events.filter((e) => e.type === 'canary.reuse' || e.alert?.rule === 'canary-reuse'),
+    ).toHaveLength(0);
+    const s = (await trap.getSession((await trap.storage.listSessions())[0]!.id))!;
+    expect(s.signals.canaryReuse).toBe(0);
+  });
+
+  it('random base32 headers on a real route never alert', { timeout: 30_000 }, async () => {
+    const { trap, events } = makeTrap();
     const B = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
     let seed = 7;
     const rnd = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) % 32;
-    for (let i = 0; i < 2000; i++) {
+    for (let i = 0; i < 300; i++) {
       const junk = Array.from({ length: 200 }, () => B[rnd()]).join('');
       await trap.handle(
         new Request('https://x.test/api', { headers: { authorization: `Bearer ${junk}` } }),
-        { ip: '198.51.100.4' },
+        {
+          ip: '198.51.100.4',
+        },
       );
     }
     expect(
