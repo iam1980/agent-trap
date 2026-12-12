@@ -2,7 +2,7 @@
 # Full schema: packages/core/src/config.ts. Env vars override this file.
 #
 # If you change persona or paths, regenerate the proxy snippets:
-#   docker compose run --rm agent-trap /app/agent-trap.mjs snippet caddy > ../caddy/agent-trap.caddy
+#   docker compose run --rm agent-trap snippet caddy > ../caddy/agent-trap.caddy
 
 persona: saas # saas | wordpress | spring | laravel | django
 # siteName: "Acme Admin"

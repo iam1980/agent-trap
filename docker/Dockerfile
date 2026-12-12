@@ -37,5 +37,8 @@ EXPOSE 8080 9090
 USER 65532:65532
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
   CMD ["/nodejs/bin/node", "/app/agent-trap.mjs", "healthcheck"]
-# distroless ENTRYPOINT is node; config is read from /app/agent-trap.config.{json,yaml,yml} if mounted.
-CMD ["/app/agent-trap.mjs", "serve"]
+# The CLI is the entrypoint: `docker run IMAGE` serves; `docker run IMAGE snippet nginx`,
+# `... simulate URL`, `... canary check TOKEN` run other commands. Config is read from
+# /app/agent-trap.config.{json,yaml,yml} if mounted.
+ENTRYPOINT ["/nodejs/bin/node", "/app/agent-trap.mjs"]
+CMD ["serve"]

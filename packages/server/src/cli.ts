@@ -52,6 +52,18 @@ function findLocalAdmin(url: string): { adminUrl?: string; token?: string } {
   return token ? { adminUrl: `${u.protocol}//${u.hostname}:9090`, token } : {};
 }
 
+/** Config validation errors as readable lines instead of raw JSON. */
+export function formatError(e: unknown): string {
+  const issues = (e as { issues?: { path: (string | number)[]; message: string }[] }).issues;
+  if (Array.isArray(issues) && issues.length)
+    return [
+      'agent-trap: invalid configuration:',
+      ...issues.map((i) => `  - ${i.path.join('.') || '(root)'}: ${i.message}`),
+      'See deploy/compose/agent-trap.config.yaml for the options and their defaults.',
+    ].join('\n');
+  return `agent-trap: ${(e as Error).message ?? String(e)}`;
+}
+
 async function main(argv: string[]): Promise<number> {
   const { values, positionals } = parseArgs({
     args: argv,
@@ -203,7 +215,7 @@ main(process.argv.slice(2)).then(
     if (code >= 0) process.exitCode = code;
   },
   (e: unknown) => {
-    console.error((e as Error).message ?? e);
+    console.error(formatError(e));
     process.exit(1);
   },
 );

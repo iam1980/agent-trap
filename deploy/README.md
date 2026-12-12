@@ -49,7 +49,7 @@ counts as a trap path. **If you change `persona` or `paths`, regenerate them:**
 
 ```bash
 docker run --rm -v "$PWD/agent-trap.config.yaml:/app/agent-trap.config.yaml:ro" \
-  ghcr.io/iam1980/agent-trap /app/agent-trap.mjs snippet nginx > agent-trap.locations.conf
+  ghcr.io/iam1980/agent-trap snippet nginx > agent-trap.locations.conf
 # or: snippet caddy | snippet traefik   (--upstream http://host:8080 to change the target)
 ```
 
