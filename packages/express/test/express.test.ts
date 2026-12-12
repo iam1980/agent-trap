@@ -248,3 +248,40 @@ describe('zero-config install', () => {
     expect((await request(second.app).get('/')).text).toBe('home');
   });
 });
+
+describe('apps that own trap paths', () => {
+  it('the maze moves off routes the app owns, so its login form never posts to the real /login', async () => {
+    const lines: string[] = [];
+    const app = express5();
+    app.use(
+      agentTrap(
+        { secret: SECRET, delay: { minMs: 0, maxMs: 0 } },
+        { dataDir: false, sinks: [], log: (l) => lines.push(l) },
+      ),
+    );
+    app.get('/login', (_q, r) => void r.send('real login page'));
+    app.post('/login', (_q, r) => void r.send('real login handler'));
+    expect((await request(app).get('/login')).text).toBe('real login page');
+    const page = await request(app).get('/wp-login.php');
+    expect(page.text).toContain('action="/auth/login"');
+    const submit = await request(app)
+      .post('/auth/login')
+      .type('form')
+      .send({ username: 'a', password: 'b' });
+    expect(submit.text).toContain('Verification required');
+    expect(lines.join('\n')).toMatch(/left to your app: .*\/login/);
+  });
+
+  it('an app-owned /admin moves the whole maze admin area to /_admin', async () => {
+    const app = express5();
+    const mw = agentTrap(
+      { secret: SECRET, delay: { minMs: 0, maxMs: 0 } },
+      { dataDir: false, sinks: [], log: false },
+    );
+    app.use(mw);
+    app.get('/admin', (_q, r) => void r.send('real admin'));
+    expect((await request(app).get('/admin')).text).toBe('real admin');
+    expect(mw.trap.isTrapPath('/_admin/settings')).toBe(true);
+    expect(mw.trap.isTrapPath('/admin/settings')).toBe(false);
+  });
+});

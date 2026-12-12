@@ -12,7 +12,10 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { TLSSocket } from 'node:tls';
 import { sinksFromEnv } from '@agent-trap/sinks';
 import {
+  applyProbe,
   bootstrap,
+  parseConfig,
+  probeCandidates,
   consoleJsonSink,
   type BootstrapOptions,
   type AgentTrap,
@@ -240,8 +243,32 @@ export function agentTrap(
     env: process.env,
     sinks: rest.sinks ?? [consoleJsonSink(), ...sinksFromEnv(process.env)],
   });
-  const { trap } = boot;
-  if (log !== false) for (const line of boot.banner) (log ?? console.log)(line);
+  const say = (line: string) => {
+    if (log !== false) (log ?? console.log)(line);
+  };
+  for (const line of boot.banner) say(line);
+  let active = boot;
+
+  // On the first request the app's routes are known: give the app every trap path it owns
+  // and move the maze off them (so e.g. the fake login form never posts to the real /login).
+  let routesChecked = !respectAppRoutes;
+  const checkAppRoutes = (app: unknown) => {
+    if (routesChecked || !app) return;
+    routesChecked = true;
+    const mounts = parseConfig({ ...active.config, secret: 'route-check-only-xxxx' }).paths.mounts;
+    const cands = probeCandidates(active.trap.trapPatterns, mounts);
+    const owned = new Set(cands.filter((c) => appHandles(app, c.probe)).map((c) => c.probe));
+    if (!owned.size) return;
+    let moved: string[] = [];
+    active = active.reconfigure((c) => {
+      const r = applyProbe(c, cands, (p) => owned.has(p));
+      moved = r.moved;
+      return r.config;
+    });
+    say(
+      `agent-trap: left to your app: ${[...owned].sort().join(', ')}${moved.length ? `; maze moved: ${moved.join(', ')}` : ''}`,
+    );
+  };
   const reportError = onError ?? ((e: unknown) => console.error('agent-trap:', e));
 
   const middleware = ((req: ExpressLikeRequest, res: ServerResponse, next: Next) => {
@@ -252,8 +279,10 @@ export function agentTrap(
     } catch {
       return next(); // unparseable URL: leave it to the app
     }
-    if (boot.admin && boot.isDashboardPath(path)) {
-      boot.admin(toFetchRequest(req, true)).then(
+    checkAppRoutes(req.app);
+    const { trap } = active;
+    if (active.admin && active.isDashboardPath(path)) {
+      active.admin(toFetchRequest(req, true)).then(
         (out) => sendFetchResponse(res, out),
         (err: unknown) => {
           reportError(err);
@@ -287,7 +316,7 @@ export function agentTrap(
       },
     );
   }) as AgentTrapMiddleware;
-  middleware.trap = trap;
+  Object.defineProperty(middleware, 'trap', { get: () => active.trap, enumerable: true });
   if (boot.dashboardPath) middleware.dashboardPath = boot.dashboardPath;
   return middleware;
 }

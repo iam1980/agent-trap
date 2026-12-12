@@ -3,23 +3,36 @@
   "version": "0.1.0",
   "description": "agent-trap middleware for Express and Connect.",
   "license": "Apache-2.0",
+  "author": "agent-trap contributors",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/iam1980/agent-trap.git",
+    "directory": "packages/express"
+  },
+  "homepage": "https://github.com/iam1980/agent-trap/tree/main/packages/express#readme",
+  "bugs": {
+    "url": "https://github.com/iam1980/agent-trap/issues"
+  },
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
     }
   },
   "files": [
-    "dist"
+    "dist",
+    "LICENSE",
+    "NOTICE"
   ],
   "engines": {
-    "node": ">=20"
+    "node": ">=22.12"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
+    "build": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run"
   },
@@ -41,5 +54,8 @@
     "express": "^5.3.0",
     "express4": "npm:express@^4.22.3",
     "supertest": "^7.3.2"
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }

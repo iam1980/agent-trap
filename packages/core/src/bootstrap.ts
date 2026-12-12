@@ -38,6 +38,10 @@ export interface Bootstrapped {
   isDashboardPath(pathname: string): boolean;
   /** Human-readable startup lines (secret/token locations, dashboard URL). */
   banner: string[];
+  /** The effective config (env overrides applied, secret not included). */
+  config: AgentTrapConfigInput;
+  /** Rebuild the trap with a changed config, keeping secret, storage, sinks and dashboard. */
+  reconfigure(transform: (config: AgentTrapConfigInput) => AgentTrapConfigInput): Bootstrapped;
 }
 
 export function bootstrap(
@@ -57,15 +61,18 @@ export function bootstrap(
   const storage = deps.storage ?? persisted?.storage;
 
   const metrics = new Metrics();
-  const trap = createAgentTrap(
-    { ...cfg, ...(secret ? { secret } : {}) },
-    {
-      ...deps,
-      ...(storage ? { storage } : {}),
-      ...(sinks ? { sinks: [metrics.sink(), ...sinks] } : {}),
-      warn: deps.warn ?? ((m) => banner.push(m)),
-    },
-  );
+  const allSinks = sinks ? [metrics.sink(), ...sinks] : undefined;
+  const makeTrap = (c: AgentTrapConfigInput) =>
+    createAgentTrap(
+      { ...c, ...(secret ? { secret } : {}) },
+      {
+        ...deps,
+        ...(storage ? { storage } : {}),
+        ...(allSinks ? { sinks: allSinks } : {}),
+        warn: deps.warn ?? ((m) => banner.push(m)),
+      },
+    );
+  const trap = makeTrap(cfg);
 
   const dash = typeof dashboard === 'object' ? dashboard : {};
   const token = dash.token ?? env.AGENT_TRAP_ADMIN_TOKEN ?? persisted?.adminToken;
@@ -73,9 +80,11 @@ export function bootstrap(
   const dashboardPath = enabled
     ? (dash.path ?? env.AGENT_TRAP_DASHBOARD_PATH ?? defaultDashboardPath(trap)).replace(/\/+$/, '')
     : undefined;
-  const admin = enabled
-    ? createAdminHandler(trap, { token: token!, metrics, basePath: dashboardPath! })
-    : undefined;
+  const makeAdmin = (t: AgentTrap) =>
+    enabled
+      ? createAdminHandler(t, { token: token!, metrics, basePath: dashboardPath! })
+      : undefined;
+  const admin = makeAdmin(trap);
 
   const where = persisted
     ? `${persisted.dir}`
@@ -95,13 +104,25 @@ export function bootstrap(
     banner.push('agent-trap: dashboard disabled — set AGENT_TRAP_ADMIN_TOKEN to enable it');
   }
 
-  return {
-    trap,
-    metrics,
-    ...(admin ? { admin } : {}),
-    ...(dashboardPath ? { dashboardPath } : {}),
-    isDashboardPath: (p) =>
-      !!dashboardPath && (p === dashboardPath || p.startsWith(`${dashboardPath}/`)),
-    banner,
+  const isDashboardPath = (p: string) =>
+    !!dashboardPath && (p === dashboardPath || p.startsWith(`${dashboardPath}/`));
+  const assemble = (t: AgentTrap, c: AgentTrapConfigInput): Bootstrapped => {
+    const a = makeAdmin(t);
+    return {
+      trap: t,
+      metrics,
+      config: c,
+      ...(a ? { admin: a } : {}),
+      ...(dashboardPath ? { dashboardPath } : {}),
+      isDashboardPath,
+      banner,
+      // Same secret, storage, sinks, metrics and dashboard: only the trap paths change.
+      reconfigure: (transform) => {
+        const next = transform(c);
+        return assemble(makeTrap(next), next);
+      },
+    };
   };
+  void admin;
+  return assemble(trap, cfg);
 }

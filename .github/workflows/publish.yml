@@ -1,0 +1,44 @@
+name: publish
+
+# Publishes the npm packages when a version tag is pushed (v0.2.0 …), using npm
+# trusted publishing (OIDC): no npm token is stored anywhere. Provenance is added
+# automatically. Set the repository variable NPM_PUBLISH_MODE to "publish" to
+# publish directly; the default "stage" waits for a maintainer to approve each
+# version with 2FA on npmjs.com (npm's default for new trusted publishers).
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+  id-token: write # OIDC token for npm trusted publishing
+
+jobs:
+  npm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      # No registry-url here: it would inject a NODE_AUTH_TOKEN that overrides OIDC.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - name: npm with trusted + staged publishing support
+        run: npm install -g npm@latest && npm --version
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: pnpm test
+      - name: Check metadata, copy LICENSE/NOTICE, verify the tag matches the version
+        run: node scripts/prepare-publish.mjs
+      - name: Pack (rewrites workspace:* to real versions)
+        run: mkdir -p out && pnpm -r --filter './packages/*' pack --pack-destination out && ls out
+      - name: Publish
+        env:
+          MODE: ${{ vars.NPM_PUBLISH_MODE || 'stage' }}
+        run: |
+          for t in out/*.tgz; do
+            echo "::group::$MODE $t"
+            if [ "$MODE" = publish ]; then npm publish "$t"; else npm stage publish "$t"; fi
+            echo "::endgroup::"
+          done

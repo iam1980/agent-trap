@@ -3,21 +3,34 @@
   "version": "0.1.0",
   "description": "agent-trap for Cloudflare Workers and any fetch-handler runtime (Deno, Bun, Lambda@Edge).",
   "license": "Apache-2.0",
+  "author": "agent-trap contributors",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/iam1980/agent-trap.git",
+    "directory": "packages/worker"
+  },
+  "homepage": "https://github.com/iam1980/agent-trap/tree/main/packages/worker#readme",
+  "bugs": {
+    "url": "https://github.com/iam1980/agent-trap/issues"
+  },
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
     }
   },
   "files": [
-    "dist"
+    "dist",
+    "LICENSE",
+    "NOTICE"
   ],
   "sideEffects": false,
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
+    "build": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run"
   },
@@ -29,5 +42,8 @@
     "@cloudflare/workers-types": "^5.20261208.1",
     "esbuild": "^0.24.2",
     "miniflare": "^4.20260730.0"
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }

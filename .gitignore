@@ -10,3 +10,7 @@ packages/core/src/admin/dashboard/assets.generated.ts
 .DS_Store
 # runtime data (SQLite db, generated secret)
 data/
+
+# copied in by scripts/prepare-publish.mjs
+packages/*/LICENSE
+packages/*/NOTICE
