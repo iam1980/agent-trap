@@ -1,0 +1,129 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm format:check
+      - run: pnpm typecheck
+      - run: pnpm build
+      - run: pnpm test
+      - name: Next.js e2e (next build + next start, Node and Edge runtimes)
+        run: pnpm --filter @agent-trap/next exec vitest run test/e2e.test.ts
+        env:
+          RUN_NEXT_E2E: '1'
+
+  docker:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build multi-arch (no push)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile
+          platforms: linux/amd64,linux/arm64
+
+      - name: Build local image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile
+          load: true
+          tags: agenttrap/agent-trap:ci
+
+      - name: Smoke test container (zero config)
+        run: |
+          docker run -d --name at -p 8080:8080 -p 9090:9090 -e AGENT_TRAP_DELAY_MAX_MS=0 -e AGENT_TRAP_DELAY_MIN_MS=0 agenttrap/agent-trap:ci
+          for i in $(seq 1 30); do curl -fs localhost:9090/healthz && break; sleep 1; done
+          curl -fs localhost:8080/.env | grep -q '^AWS_ACCESS_KEY_ID=AKIA'
+          test "$(curl -s -o /dev/null -w '%{http_code}' localhost:8080/)" = 404
+          curl -fs localhost:9090/metrics | grep -q 'agent_trap_requests_total{node="dotenv"} 1'
+          docker exec at /nodejs/bin/node /app/agent-trap.mjs sessions | grep -q 'reqs=1'
+          sleep 35; test "$(docker inspect -f '{{.State.Health.Status}}' at)" = healthy
+          docker logs at
+
+      - name: Helm install into kind (real cluster smoke test)
+        uses: helm/kind-action@v1
+      - run: |
+          kind load docker-image agenttrap/agent-trap:ci --name chart-testing
+          helm install at deploy/helm/agent-trap --set image.tag=ci --set image.pullPolicy=Never --wait --timeout 180s
+          kubectl port-forward svc/at-agent-trap 18080:8080 >/dev/null 2>&1 &
+          kubectl port-forward svc/at-agent-trap-admin 19090:9090 >/dev/null 2>&1 &
+          sleep 3
+          curl -fs localhost:18080/.env | grep -q '^AWS_ACCESS_KEY_ID=AKIA'
+          TOKEN=$(kubectl get secret at-agent-trap -o jsonpath='{.data.AGENT_TRAP_ADMIN_TOKEN}' | base64 -d)
+          test "$(curl -s -o /dev/null -w '%{http_code}' localhost:19090/)" = 401
+          curl -fs -u "x:$TOKEN" localhost:19090/ | grep -q 'dashboard.js'
+          curl -fs -H "Authorization: Bearer $TOKEN" localhost:19090/api/sessions | grep -q '"requestCount": 1'
+          # secret must survive an upgrade (canaries keep verifying)
+          before=$(kubectl get secret at-agent-trap -o jsonpath='{.data.AGENT_TRAP_SECRET}')
+          helm upgrade at deploy/helm/agent-trap --set image.tag=ci --set image.pullPolicy=Never --wait --timeout 180s
+          test "$before" = "$(kubectl get secret at-agent-trap -o jsonpath='{.data.AGENT_TRAP_SECRET}')"
+
+      - name: Validate nginx snippet
+        run: |
+          docker run --rm --add-host agent-trap:127.0.0.1 --add-host app:127.0.0.1 \
+            -v "$PWD/deploy/nginx/example-site.conf:/etc/nginx/conf.d/default.conf:ro" \
+            -v "$PWD/deploy/nginx/agent-trap.locations.conf:/etc/nginx/snippets/agent-trap.locations.conf:ro" \
+            nginx:1.27-alpine nginx -t
+
+      - name: Validate Caddy snippet
+        run: |
+          docker run --rm \
+            -v "$PWD/deploy/compose/Caddyfile:/etc/caddy/Caddyfile:ro" \
+            -v "$PWD/deploy/caddy/agent-trap.caddy:/etc/caddy/agent-trap.caddy:ro" \
+            caddy:2 caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+
+      - name: End-to-end through Caddy and nginx (docker compose)
+        working-directory: deploy/compose
+        run: |
+          docker compose --profile nginx up -d --build
+          for port in 8080 8081; do
+            for i in $(seq 1 30); do curl -fs "localhost:$port/" >/dev/null && break; sleep 1; done
+            curl -fs "localhost:$port/" | grep -q 'Hostname'               # app (whoami)
+            curl -fs "localhost:$port/.env" | grep -q 'AWS_ACCESS_KEY_ID'  # trap
+            curl -fs "localhost:$port/wp-login.php" | grep -qi '<form'     # trap
+          done
+          docker compose exec -T agent-trap /nodejs/bin/node /app/agent-trap.mjs sessions
+          docker compose down -v
+
+  helm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+      - name: Install kubeconform
+        run: curl -sL https://github.com/yannh/kubeconform/releases/latest/download/kubeconform-linux-amd64.tar.gz | tar xz kubeconform
+      - name: Lint and validate rendered manifests
+        run: |
+          CHART=deploy/helm/agent-trap
+          helm lint --strict $CHART
+          for args in "" \
+            "--set ingress.enabled=true --set serviceMonitor.enabled=true --set persistence.enabled=false" \
+            "--set secret.create=false --set secret.existingSecret=mine --set persistence.existingClaim=pvc1" \
+            "--set-string secret.values.AGENT_TRAP_SLACK_WEBHOOK_URL=https://hooks.slack.com/x --set env.AGENT_TRAP_UPSTREAM=http://app:3000"; do
+            echo "::group::helm template $args"
+            helm lint --strict $CHART $args
+            helm template t $CHART $args | ./kubeconform -strict -summary -ignore-missing-schemas
+            echo "::endgroup::"
+          done

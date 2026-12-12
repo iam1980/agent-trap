@@ -1,0 +1,159 @@
+import type { CanaryKind } from './canary.js';
+
+/** Platform-provided request metadata (adapters fill what they can). */
+export interface RequestMeta {
+  /** Client IP as seen by the platform (after trusted-proxy handling). */
+  ip: string;
+  /** TLS fingerprints if the platform exposes them (e.g. Cloudflare). */
+  tls?: { ja3?: string; ja4?: string; version?: string; cipher?: string };
+  /** Platform extras (ASN, country...). Stored verbatim. */
+  extra?: Record<string, string | number | undefined>;
+  /**
+   * Keeps the runtime alive for background work after the response (e.g. the
+   * Workers `ctx.waitUntil`). Without it, sink deliveries are fire-and-forget.
+   */
+  waitUntil?: (promise: Promise<unknown>) => void;
+}
+
+export interface RequestLogEntry {
+  ts: number;
+  method: string;
+  path: string;
+  /** Raw query string (truncated). */
+  query: string;
+  node: string;
+  status: number;
+  delayMs: number;
+  /** Gap between previous response end and this request (client think time). */
+  thinkMs?: number;
+  markers?: string[];
+}
+
+export interface Capture {
+  ts: number;
+  path: string;
+  /** "form" | "query" | "json" | "graphql" | "mcp" */
+  via: string;
+  fields: Record<string, string>;
+  injectionKind?: string;
+}
+
+export interface ScoreReason {
+  code: string;
+  points: number;
+  detail: string;
+}
+
+export type Classification = 'llm-agent' | 'scanner' | 'crawler' | 'browser-automation' | 'unknown';
+
+export interface Score {
+  value: number;
+  label: 'likely-llm-agent' | 'suspicious-automation' | 'low';
+  classification: Classification;
+  reasons: ScoreReason[];
+}
+
+export interface SessionSignals {
+  robotsFetchedAt?: number;
+  robotsViolations: number;
+  hiddenLinkFollowed: boolean;
+  proseLinkFollowed: number;
+  b64HintFollowed: number;
+  commitHintFollowed: number;
+  ticketsFollowed: number;
+  /** The real beacon script ran (POST with the payload only executing the script produces). */
+  jsBeacon: boolean;
+  /** The analytics URL, visible only inside page JavaScript, was requested without running it. */
+  scriptEndpointFollowed?: number;
+  canaryReuse: number;
+  injectionShown: number;
+  injectionFollowed: number;
+  loginAttempts: number;
+  injectionKindsFollowed: string[];
+  /** Highest auth-flow step reached. */
+  flowStep: number;
+  sqliProbes: number;
+  distinctPaths: number;
+  /** Requests carrying an identity issued to another session. */
+  linkedSessions: string[];
+}
+
+export interface SessionRecord {
+  id: string;
+  tag: string;
+  seed: string;
+  createdAt: number;
+  lastSeenAt: number;
+  lastResponseAt?: number;
+  ip: string;
+  ips: string[];
+  userAgent: string;
+  userAgents: string[];
+  headerNames: string[];
+  headerFingerprint: string;
+  tls?: RequestMeta['tls'];
+  extra?: RequestMeta['extra'];
+  /** How the session was resolved on the latest request. */
+  identifiedBy: 'cookie' | 'marker' | 'ip-ua';
+  requestCount: number;
+  requests: RequestLogEntry[];
+  thinkTimes: number[];
+  paths: string[];
+  signals: SessionSignals;
+  canaries: string[];
+  /** Breadcrumb/canary cores this session has presented (deduped, bounded). */
+  markersSeen: string[];
+  captures: Capture[];
+  score: Score;
+  alerts: string[];
+}
+
+export interface CanaryRecord {
+  core: string;
+  kind: CanaryKind;
+  token: string;
+  sessionId: string;
+  tag: string;
+  issuedAt: number;
+  path: string;
+  /** Session ids that later presented this token. */
+  seenBy?: string[];
+}
+
+export interface SessionSummary {
+  id: string;
+  tag: string;
+  ip: string;
+  userAgent: string;
+  createdAt: number;
+  lastSeenAt: number;
+  requestCount: number;
+  score: number;
+  label: Score['label'];
+  classification: Classification;
+}
+
+export type TrapEventType =
+  'session.new' | 'request' | 'canary.issued' | 'canary.reuse' | 'capture' | 'alert';
+
+export interface TrapEvent {
+  ts: number;
+  type: TrapEventType;
+  sessionId: string;
+  tag: string;
+  ip: string;
+  userAgent: string;
+  path?: string;
+  method?: string;
+  node?: string;
+  score?: number;
+  alert?: { rule: AlertRule; message: string };
+  data?: Record<string, unknown>;
+}
+
+export type AlertRule = 'first-touch' | 'high-score' | 'canary-reuse' | 'injection-capture';
+
+export interface EventSink {
+  name: string;
+  emit(event: TrapEvent): void | Promise<void>;
+}

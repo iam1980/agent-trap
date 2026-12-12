@@ -1,0 +1,247 @@
+:root {
+  --bg: #f7f7f8;
+  --panel: #fff;
+  --text: #1b1d21;
+  --muted: #6b7079;
+  --line: #e3e4e8;
+  --accent: #2f5bd3;
+  --red: #c92a2a;
+  --orange: #c2560c;
+  --gray: #868e96;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #111317;
+    --panel: #1a1d23;
+    --text: #e6e7ea;
+    --muted: #9aa0aa;
+    --line: #2b2f37;
+    --accent: #7aa2ff;
+    --red: #ff6b6b;
+    --orange: #ffa94d;
+    --gray: #909296;
+  }
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  font:
+    14px/1.45 system-ui,
+    -apple-system,
+    Segoe UI,
+    Roboto,
+    sans-serif;
+  background: var(--bg);
+  color: var(--text);
+}
+header {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  align-items: center;
+  padding: 12px 24px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+}
+header .brand {
+  font-weight: 650;
+  font-size: 16px;
+  color: inherit;
+  text-decoration: none;
+}
+#stats {
+  display: flex;
+  gap: 16px;
+  color: var(--muted);
+}
+#stats b {
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+#lookup {
+  margin-left: auto;
+  display: flex;
+  gap: 6px;
+}
+#lookup input {
+  width: 320px;
+}
+input,
+select,
+button {
+  font: inherit;
+  color: inherit;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 5px 8px;
+}
+button {
+  cursor: pointer;
+}
+main {
+  padding: 20px 24px;
+  max-width: 1400px;
+  margin: 0 auto;
+}
+h1 {
+  font-size: 18px;
+  margin: 0;
+  word-break: break-all;
+}
+h2 {
+  font-size: 13px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  margin: 0 0 10px;
+}
+a {
+  color: var(--accent);
+}
+.toolbar {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  margin-bottom: 12px;
+}
+.muted {
+  color: var(--muted);
+}
+.error {
+  color: var(--red);
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  background: var(--panel);
+}
+th,
+td {
+  text-align: left;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+}
+th {
+  font-weight: 600;
+  color: var(--muted);
+  font-size: 12px;
+}
+table.sessions {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+tr.row {
+  cursor: pointer;
+}
+tr.row:hover,
+tr.row:focus {
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  outline: none;
+}
+.mono,
+pre {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px;
+}
+.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.ua {
+  max-width: 420px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.path,
+.token {
+  word-break: break-all;
+}
+.pre {
+  white-space: pre-wrap;
+}
+pre {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.empty {
+  text-align: center;
+  color: var(--muted);
+  padding: 32px;
+}
+.badge {
+  display: inline-block;
+  min-width: 34px;
+  text-align: center;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-weight: 650;
+  font-size: 12px;
+  color: #fff;
+  background: var(--gray);
+}
+.badge.likely-llm-agent {
+  background: var(--red);
+}
+.badge.suspicious-automation {
+  background: var(--orange);
+}
+.title {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  margin: 6px 0 18px;
+}
+.cls {
+  color: var(--muted);
+}
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+  gap: 16px;
+}
+.card {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 14px 16px;
+  margin-bottom: 16px;
+  overflow-x: auto;
+}
+.card table {
+  background: transparent;
+}
+.kv {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 4px 14px;
+  margin: 0;
+}
+.kv dt {
+  color: var(--muted);
+}
+.kv dd {
+  margin: 0;
+  word-break: break-all;
+}
+.reasons {
+  margin: 0;
+  padding-left: 0;
+  list-style: none;
+}
+.reasons li {
+  padding: 3px 0;
+}
+.pts {
+  display: inline-block;
+  min-width: 34px;
+  font-weight: 650;
+  color: var(--red);
+  font-variant-numeric: tabular-nums;
+}

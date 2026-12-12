@@ -1,0 +1,105 @@
+import type { CanaryRecord, SessionRecord, SessionSummary } from './types.js';
+
+/**
+ * Storage interface. Implementations: in-memory (default, here), SQLite
+ * (container), KV/D1 (Worker). All methods are async so remote stores fit.
+ */
+export interface TrapStorage {
+  getSession(id: string): Promise<SessionRecord | undefined>;
+  putSession(session: SessionRecord): Promise<void>;
+  /** Resolve an 8-char session tag to a session id. */
+  findSessionByTag(tag: string): Promise<string | undefined>;
+  listSessions(opts?: {
+    limit?: number;
+    offset?: number;
+    minScore?: number;
+  }): Promise<SessionSummary[]>;
+  putCanary(record: CanaryRecord): Promise<void>;
+  getCanary(core: string): Promise<CanaryRecord | undefined>;
+  listCanaries(sessionId: string): Promise<CanaryRecord[]>;
+}
+
+export function summarize(s: SessionRecord): SessionSummary {
+  return {
+    id: s.id,
+    tag: s.tag,
+    ip: s.ip,
+    userAgent: s.userAgent,
+    createdAt: s.createdAt,
+    lastSeenAt: s.lastSeenAt,
+    requestCount: s.requestCount,
+    score: s.score.value,
+    label: s.score.label,
+    classification: s.score.classification,
+  };
+}
+
+/** Bounded in-memory store with LRU eviction of sessions (and their canaries). */
+export class MemoryStorage implements TrapStorage {
+  private sessions = new Map<string, SessionRecord>();
+  private tags = new Map<string, string>();
+  private canaries = new Map<string, CanaryRecord>();
+  private bySession = new Map<string, Set<string>>();
+
+  constructor(private readonly maxSessions = 10_000) {}
+
+  async getSession(id: string) {
+    const s = this.sessions.get(id);
+    if (s) {
+      // refresh LRU position
+      this.sessions.delete(id);
+      this.sessions.set(id, s);
+    }
+    return s ? structuredClone(s) : undefined;
+  }
+
+  async putSession(session: SessionRecord) {
+    this.sessions.delete(session.id);
+    this.sessions.set(session.id, structuredClone(session));
+    this.tags.set(session.tag, session.id);
+    while (this.sessions.size > this.maxSessions) {
+      const oldest = this.sessions.keys().next().value as string;
+      this.evict(oldest);
+    }
+  }
+
+  private evict(id: string) {
+    const s = this.sessions.get(id);
+    this.sessions.delete(id);
+    if (s) this.tags.delete(s.tag);
+    for (const core of this.bySession.get(id) ?? []) this.canaries.delete(core);
+    this.bySession.delete(id);
+  }
+
+  async findSessionByTag(tag: string) {
+    return this.tags.get(tag);
+  }
+
+  async listSessions(opts: { limit?: number; offset?: number; minScore?: number } = {}) {
+    const { limit = 100, offset = 0, minScore = 0 } = opts;
+    return [...this.sessions.values()]
+      .filter((s) => s.score.value >= minScore)
+      .sort((a, b) => b.lastSeenAt - a.lastSeenAt)
+      .slice(offset, offset + limit)
+      .map(summarize);
+  }
+
+  async putCanary(record: CanaryRecord) {
+    this.canaries.set(record.core, structuredClone(record));
+    let set = this.bySession.get(record.sessionId);
+    if (!set) this.bySession.set(record.sessionId, (set = new Set()));
+    set.add(record.core);
+  }
+
+  async getCanary(core: string) {
+    const c = this.canaries.get(core);
+    return c ? structuredClone(c) : undefined;
+  }
+
+  async listCanaries(sessionId: string) {
+    return [...(this.bySession.get(sessionId) ?? [])]
+      .map((c) => this.canaries.get(c))
+      .filter((c): c is CanaryRecord => !!c)
+      .map((c) => structuredClone(c));
+  }
+}

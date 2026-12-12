@@ -1,0 +1,141 @@
+/** Node-only sinks: syslog (RFC 5424 over UDP/TCP) and JSON-lines file. */
+import { createSocket, type Socket as UdpSocket } from 'node:dgram';
+import { appendFileSync, mkdirSync, renameSync, statSync } from 'node:fs';
+import { hostname } from 'node:os';
+import { dirname } from 'node:path';
+import { connect, type Socket } from 'node:net';
+import type { EventSink, TrapEvent } from '@agent-trap/core';
+import { matches, type SinkFilter } from './common.js';
+import { sinkFromSpec, type SinkSpec, type SpecContext } from './spec.js';
+
+export interface SyslogSinkOptions extends SinkFilter {
+  /** udp://host:514 or tcp://host:601 */
+  url: string;
+  /** Default 16 (local0). */
+  facility?: number;
+  appName?: string;
+  onError?: (err: unknown) => void;
+}
+
+function severity(e: TrapEvent): number {
+  if (e.type === 'alert' || e.type === 'canary.reuse') return 4; // warning
+  if (e.type === 'request') return 7; // debug
+  return 6; // informational
+}
+
+/** RFC 5424 line: <PRI>1 TIMESTAMP HOST APP - MSGID - JSON */
+export function syslogLine(
+  e: TrapEvent,
+  facility = 16,
+  appName = 'agent-trap',
+  host = hostname(),
+): string {
+  const pri = facility * 8 + severity(e);
+  const msgid = e.type.replace(/[^\w.-]/g, '').slice(0, 32) || '-';
+  const msg = JSON.stringify({ source: 'agent-trap', ...e });
+  return `<${pri}>1 ${new Date(e.ts).toISOString()} ${host.replace(/\s/g, '') || '-'} ${appName} - ${msgid} - ${msg}`;
+}
+
+export function syslogSink(opts: SyslogSinkOptions): EventSink & { close(): void } {
+  const u = new URL(opts.url);
+  const port = Number(u.port);
+  const host = u.hostname.replace(/^\[|\]$/g, '');
+  const onError =
+    opts.onError ??
+    ((e: unknown) => console.error('agent-trap syslog sink:', e instanceof Error ? e.message : e));
+  let udp: UdpSocket | undefined;
+  let tcp: Socket | undefined;
+  const send = (line: string) => {
+    if (u.protocol === 'udp:') {
+      udp ??= createSocket(host.includes(':') ? 'udp6' : 'udp4').on('error', onError);
+      udp.unref();
+      udp.send(line, port, host, (err) => err && onError(err));
+      return;
+    }
+    if (!tcp || tcp.destroyed) {
+      tcp = connect({ host, port }).on('error', (err) => {
+        onError(err);
+        tcp?.destroy();
+      });
+      tcp.unref();
+    }
+    // RFC 6587 octet-counting framing
+    tcp.write(`${Buffer.byteLength(line)} ${line}`);
+  };
+  return {
+    name: 'syslog',
+    emit(e) {
+      if (!matches(e, opts)) return;
+      try {
+        send(syslogLine(e, opts.facility, opts.appName));
+      } catch (err) {
+        onError(err);
+      }
+    },
+    close() {
+      udp?.close();
+      tcp?.end();
+    },
+  };
+}
+
+export interface FileSinkOptions extends SinkFilter {
+  path: string;
+  /** Rotate to <path>.1 when the file exceeds this size (default 100 MB). */
+  maxBytes?: number;
+  onError?: (err: unknown) => void;
+}
+
+/** Appends one JSON object per line. Default: every event. */
+export function fileSink(opts: FileSinkOptions): EventSink {
+  const max = opts.maxBytes ?? 100 * 1024 * 1024;
+  const onError =
+    opts.onError ??
+    ((e: unknown) => console.error('agent-trap file sink:', e instanceof Error ? e.message : e));
+  mkdirSync(dirname(opts.path), { recursive: true });
+  let size = 0;
+  try {
+    size = statSync(opts.path).size;
+  } catch {
+    size = 0;
+  }
+  return {
+    name: 'file',
+    emit(e) {
+      if (!matches(e, opts)) return;
+      try {
+        const line = JSON.stringify({ source: 'agent-trap', ...e }) + '\n';
+        if (size + line.length > max && size > 0) {
+          renameSync(opts.path, `${opts.path}.1`);
+          size = 0;
+        }
+        appendFileSync(opts.path, line);
+        size += Buffer.byteLength(line);
+      } catch (err) {
+        onError(err);
+      }
+    },
+  };
+}
+
+/** Like sinkFromSpec, but also builds the Node-only sink types. */
+export function nodeSinkFromSpec(spec: SinkSpec, ctx: SpecContext = {}): EventSink | null {
+  const filter: SinkFilter = {
+    ...(spec.types ? { types: spec.types } : {}),
+    ...(spec.rules ? { rules: spec.rules } : {}),
+    ...(spec.minScore !== undefined ? { minScore: spec.minScore } : {}),
+  };
+  if (spec.type === 'syslog')
+    return syslogSink({
+      ...filter,
+      url: spec.url,
+      ...(spec.facility !== undefined ? { facility: spec.facility } : {}),
+    });
+  if (spec.type === 'file')
+    return fileSink({
+      ...filter,
+      path: spec.path,
+      ...(spec.maxBytes ? { maxBytes: spec.maxBytes } : {}),
+    });
+  return sinkFromSpec(spec, ctx);
+}

@@ -1,0 +1,33 @@
+{
+  "name": "@agent-trap/worker",
+  "version": "0.1.0",
+  "description": "agent-trap for Cloudflare Workers and any fetch-handler runtime (Deno, Bun, Lambda@Edge).",
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "sideEffects": false,
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@agent-trap/core": "workspace:*",
+    "@agent-trap/sinks": "workspace:*"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261208.1",
+    "esbuild": "^0.24.2",
+    "miniflare": "^4.20260730.0"
+  }
+}

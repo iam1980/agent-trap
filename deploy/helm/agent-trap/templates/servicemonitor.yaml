@@ -1,0 +1,27 @@
+{{- if .Values.serviceMonitor.enabled }}
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ include "agent-trap.fullname" . }}
+  labels:
+    {{- include "agent-trap.labels" . | nindent 4 }}
+    {{- with .Values.serviceMonitor.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "agent-trap.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: admin
+  endpoints:
+    - port: admin
+      path: /metrics
+      interval: {{ .Values.serviceMonitor.interval }}
+      {{- if or .Values.secret.create .Values.secret.existingSecret }}
+      authorization:
+        type: Bearer
+        credentials:
+          name: {{ include "agent-trap.secretName" . }}
+          key: AGENT_TRAP_ADMIN_TOKEN
+      {{- end }}
+{{- end }}

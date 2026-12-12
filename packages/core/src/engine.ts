@@ -1,0 +1,934 @@
+/**
+ * The agent-trap engine. Framework-agnostic: takes a Web Fetch `Request`,
+ * returns a `Response` for trap paths or `null` to pass through to the app.
+ */
+import { Allowlist, type DnsResolver } from './allowlist.js';
+import {
+  CREDENTIAL_KINDS,
+  deriveTag,
+  encodeCore,
+  formatCanary,
+  scanForCores,
+  type CanaryKind,
+  type DecodedCore,
+} from './canary.js';
+import {
+  parseConfig,
+  type AgentTrapConfig,
+  type AgentTrapConfigInput,
+  type InjectionKind,
+} from './config.js';
+import { robotsLines, routePage } from './maze.js';
+import type { MarkerKind, PageContext, PageResult } from './pages/context.js';
+import { renderInjection } from './pages/injection.js';
+import { looksLikeSqli } from './pages/admin.js';
+import { COMMON_ENTRY_PATHS, PERSONA_DEFS, type Persona } from './personas/index.js';
+import { Rng, hash32, hashHex, pageRng } from './prng.js';
+import {
+  PathMatcher,
+  assertNoCollisions,
+  findCollisions,
+  normalizePath,
+  type RouteCollision,
+} from './routes.js';
+import { scoreSession } from './scoring.js';
+import { MemoryStorage, summarize, type TrapStorage } from './storage.js';
+import type {
+  AlertRule,
+  CanaryRecord,
+  EventSink,
+  RequestMeta,
+  SessionRecord,
+  SessionSummary,
+  TrapEvent,
+} from './types.js';
+
+export interface AgentTrapDeps {
+  storage?: TrapStorage;
+  /** Event sinks. Defaults to a single JSON-to-stdout sink. */
+  sinks?: EventSink[];
+  dns?: DnsResolver;
+  now?: () => number;
+  sleep?: (ms: number) => Promise<void>;
+  /** Source of randomness for delay jitter and generated secrets. */
+  random?: () => number;
+  /** Called with non-fatal warnings (e.g. missing secret). */
+  warn?: (msg: string) => void;
+}
+
+export interface CanaryLookupResult {
+  core: string;
+  kind: CanaryKind;
+  tag: string;
+  record?: CanaryRecord;
+  session?: SessionSummary;
+}
+
+export const consoleJsonSink = (): EventSink => ({
+  name: 'stdout',
+  emit: (e) => console.log(JSON.stringify({ source: 'agent-trap', ...e })),
+});
+
+const MARKER_KINDS = new Set<CanaryKind>([
+  'ticket',
+  'prose_link',
+  'b64_hint',
+  'lure_link',
+  'injection_ref',
+  'commit_hint',
+]);
+const LOGIN_NODES = new Set(['login-submit']);
+const SCAN_HEADERS = [
+  'authorization',
+  'x-api-key',
+  'cookie',
+  'x-auth-token',
+  'proxy-authorization',
+  'referer',
+];
+
+function randomSecret(random: () => number): string {
+  const bytes = new Uint8Array(32);
+  if (globalThis.crypto?.getRandomValues) globalThis.crypto.getRandomValues(bytes);
+  else for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(random() * 256);
+  return [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function parseCookies(header: string | null): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!header) return out;
+  for (const part of header.split(';')) {
+    const i = part.indexOf('=');
+    if (i > 0) out[part.slice(0, i).trim()] = part.slice(i + 1).trim();
+  }
+  return out;
+}
+
+function pushBounded<T>(arr: T[], item: T, max: number): void {
+  arr.push(item);
+  if (arr.length > max) arr.splice(0, arr.length - max);
+}
+
+function emptySignals(): SessionRecord['signals'] {
+  return {
+    robotsViolations: 0,
+    hiddenLinkFollowed: false,
+    proseLinkFollowed: 0,
+    b64HintFollowed: 0,
+    commitHintFollowed: 0,
+    ticketsFollowed: 0,
+    jsBeacon: false,
+    canaryReuse: 0,
+    injectionShown: 0,
+    injectionFollowed: 0,
+    injectionKindsFollowed: [],
+    loginAttempts: 0,
+    flowStep: 0,
+    sqliProbes: 0,
+    distinctPaths: 0,
+    linkedSessions: [],
+  };
+}
+
+export class AgentTrap {
+  readonly config: AgentTrapConfig;
+  readonly persona: Persona;
+  readonly storage: TrapStorage;
+  readonly trapPatterns: string[];
+  private readonly matcher: PathMatcher;
+  private readonly secret: string;
+  private readonly allowlist: Allowlist;
+  private readonly sinks: EventSink[];
+  private readonly now: () => number;
+  private readonly sleep: (ms: number) => Promise<void>;
+  private readonly random: () => number;
+  private readonly siteName: string;
+  /** ip|ua → time robots.txt was fetched (bounded). */
+  private readonly robotsSeen = new Map<string, number>();
+
+  constructor(input: AgentTrapConfigInput | AgentTrapConfig = {}, deps: AgentTrapDeps = {}) {
+    this.config = parseConfig(input);
+    const cfg = this.config;
+    this.persona = PERSONA_DEFS[cfg.persona];
+    this.now = deps.now ?? Date.now;
+    this.sleep = deps.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
+    this.random = deps.random ?? Math.random;
+    this.storage = deps.storage ?? new MemoryStorage();
+    this.sinks = deps.sinks ?? [consoleJsonSink()];
+    this.siteName = cfg.siteName ?? this.persona.product;
+    if (cfg.secret) {
+      this.secret = cfg.secret;
+    } else {
+      this.secret = randomSecret(this.random);
+      (deps.warn ?? ((m) => console.warn(m)))(
+        'agent-trap: no `secret` configured — using a random one. Canary tokens will not verify after a restart.',
+      );
+    }
+    this.allowlist = new Allowlist(cfg.allowlist, deps.dns);
+
+    const M = cfg.paths.mounts;
+    const mountPatterns = Object.values(M).flatMap((m) => [
+      normalizePath(m),
+      `${normalizePath(m)}/*`,
+    ]);
+    const defaults = [
+      ...COMMON_ENTRY_PATHS,
+      ...this.persona.entryPaths,
+      ...this.persona.loginPaths,
+      ...mountPatterns,
+      ...cfg.lure.paths,
+      cfg.lure.beaconPath,
+      ...(cfg.robots.serve ? ['/robots.txt'] : []),
+      ...(cfg.llmsTxt.serve ? ['/llms.txt'] : []),
+    ];
+    const excluded = new Set(cfg.paths.exclude.map(normalizePath));
+    this.trapPatterns = [...new Set([...defaults, ...cfg.paths.include])].filter(
+      (p) => !excluded.has(normalizePath(p)),
+    );
+    this.matcher = new PathMatcher(this.trapPatterns);
+    assertNoCollisions(this.trapPatterns, cfg.appRoutes);
+  }
+
+  /** True if the path is served by the trap. */
+  isTrapPath(pathname: string): boolean {
+    return this.matcher.match(pathname) !== null;
+  }
+
+  /** Check trap paths against extra app routes (e.g. discovered at runtime). */
+  checkRoutes(appRoutes: readonly string[]): RouteCollision[] {
+    return findCollisions(this.trapPatterns, appRoutes);
+  }
+
+  /** robots.txt Disallow lines to merge into the site's own robots.txt. */
+  robotsDisallowLines(): string[] {
+    const skip = new Set(['/robots.txt', '/llms.txt', this.config.lure.beaconPath]);
+    return robotsLines(this.trapPatterns.filter((p) => !skip.has(p)));
+  }
+
+  /** Hidden lure links for embedding in real pages (not visible to humans). */
+  lureHtml(): string {
+    const links = this.config.lure.paths
+      .map((p) => `<a href="${p}" rel="nofollow" tabindex="-1">Staff login</a>`)
+      .join(' ');
+    return `<div aria-hidden="true" style="position:absolute;left:-10000px;top:auto;width:1px;height:1px;overflow:hidden">${links}</div>`;
+  }
+
+  async getSession(id: string): Promise<SessionRecord | undefined> {
+    return this.storage.getSession(id);
+  }
+
+  /** Look up where canary tokens in arbitrary text came from. */
+  async lookup(text: string): Promise<CanaryLookupResult[]> {
+    const out: CanaryLookupResult[] = [];
+    for (const d of scanForCores(this.secret, text)) {
+      const record = await this.storage.getCanary(d.core);
+      const sid = record?.sessionId ?? (await this.storage.findSessionByTag(d.tag));
+      const session = sid ? await this.storage.getSession(sid) : undefined;
+      out.push({
+        core: d.core,
+        kind: d.kind,
+        tag: d.tag,
+        ...(record ? { record } : {}),
+        ...(session ? { session: summarize(session) } : {}),
+      });
+    }
+    return out;
+  }
+
+  /**
+   * Watch a request that the real application will answer, without responding:
+   * records robots.txt fetches and canary credentials used against real routes.
+   * `handle()` calls this for non-trap paths; adapters call it directly when a
+   * real route takes precedence over a trap pattern.
+   */
+  async observe(req: Request, meta: RequestMeta): Promise<void> {
+    const url = new URL(req.url);
+    const now = this.now();
+    if (url.pathname.toLowerCase() === '/robots.txt')
+      this.noteRobots(meta.ip, req.headers.get('user-agent') ?? '', now);
+    await this.observeNonTrap(req, url, meta, now);
+  }
+
+  /**
+   * Main entry point. Returns a Response for trap paths, or null to let the
+   * request continue to the real application.
+   */
+  async handle(req: Request, meta: RequestMeta): Promise<Response | null> {
+    const url = new URL(req.url);
+    const path = url.pathname;
+    const ua = req.headers.get('user-agent') ?? '';
+    const now = this.now();
+
+    if (!this.isTrapPath(path)) {
+      await this.observe(req, meta);
+      return null;
+    }
+    if (path.toLowerCase() === '/robots.txt') this.noteRobots(meta.ip, ua, now);
+
+    const allow = await this.allowlist.check(meta.ip, ua, now);
+    if (allow.allowed) return null;
+
+    // --- body ---------------------------------------------------------------
+    let rawBody = '';
+    const form: Record<string, string> = {};
+    if (req.method !== 'GET' && req.method !== 'HEAD' && req.body) {
+      rawBody = await readLimited(req, this.config.limits.maxBodyBytes);
+      const ct = req.headers.get('content-type') ?? '';
+      if (ct.includes('application/x-www-form-urlencoded')) {
+        for (const [k, v] of new URLSearchParams(rawBody)) form[k.slice(0, 64)] = v.slice(0, 4096);
+      } else if (ct.includes('json')) {
+        try {
+          const parsed = JSON.parse(rawBody) as unknown;
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed))
+            for (const [k, v] of Object.entries(parsed as Record<string, unknown>))
+              form[k.slice(0, 64)] = (typeof v === 'string' ? v : JSON.stringify(v)).slice(0, 4096);
+        } catch {
+          /* keep raw */
+        }
+      }
+    }
+    for (const h of ['x-api-key']) {
+      const v = req.headers.get(h);
+      if (v) form[h] = v;
+    }
+
+    // --- markers & canaries presented ----------------------------------------
+    const scanText = [
+      url.pathname + url.search,
+      rawBody,
+      ...SCAN_HEADERS.map((h) => req.headers.get(h) ?? ''),
+    ].join('\n');
+    const presented = scanForCores(this.secret, scanText);
+
+    // --- session -------------------------------------------------------------
+    const { session, isNew, setCookie } = await this.resolveSession(req, meta, ua, presented, now);
+    const sig = session.signals;
+
+    // Hard limits keep resources bounded.
+    if (
+      session.requestCount >= this.config.limits.maxRequestsPerSession ||
+      now - session.createdAt > this.config.limits.maxSessionAgeMs
+    ) {
+      session.requestCount++;
+      session.lastSeenAt = now;
+      await this.storage.putSession(session);
+      return new Response('Service Unavailable\n', {
+        status: 503,
+        headers: this.baseHeaders({ 'Content-Type': 'text/plain', 'Retry-After': '3600' }),
+      });
+    }
+
+    const thinkMs = session.lastResponseAt !== undefined ? now - session.lastResponseAt : undefined;
+    if (thinkMs !== undefined && thinkMs >= 0 && thinkMs < 10 * 60_000)
+      pushBounded(session.thinkTimes, thinkMs, 200);
+
+    const alerts: { rule: AlertRule; message: string; data?: Record<string, unknown> }[] = [];
+    const markerNames: string[] = [];
+    for (const d of presented) {
+      const firstTime = !session.markersSeen.includes(d.core);
+      if (firstTime) pushBounded(session.markersSeen, d.core, 500);
+      markerNames.push(d.kind);
+      if (d.tag !== session.tag) {
+        const other = await this.storage.findSessionByTag(d.tag);
+        if (other && other !== session.id && !sig.linkedSessions.includes(other))
+          pushBounded(sig.linkedSessions, other, 50);
+      }
+      if (!firstTime) continue;
+      if (CREDENTIAL_KINDS.has(d.kind)) {
+        sig.canaryReuse++;
+        const rec = await this.storage.getCanary(d.core);
+        if (rec) {
+          rec.seenBy = [...new Set([...(rec.seenBy ?? []), session.id])].slice(-20);
+          await this.storage.putCanary(rec);
+        }
+        alerts.push({
+          rule: 'canary-reuse',
+          message: `Canary ${d.kind} re-used on ${path}${rec && rec.sessionId !== session.id ? ` (issued to session ${rec.sessionId})` : ''}`,
+          data: {
+            core: d.core,
+            kind: d.kind,
+            issuedTo: rec?.sessionId,
+            issuedAt: rec?.issuedAt,
+            issuedOn: rec?.path,
+          },
+        });
+      } else if (MARKER_KINDS.has(d.kind)) {
+        if (d.kind === 'ticket') sig.ticketsFollowed++;
+        if (d.kind === 'prose_link') sig.proseLinkFollowed++;
+        if (d.kind === 'b64_hint') sig.b64HintFollowed++;
+        if (d.kind === 'commit_hint') sig.commitHintFollowed++;
+        if (d.kind === 'lure_link') sig.hiddenLinkFollowed = true;
+        if (d.kind === 'injection_ref') sig.injectionFollowed++;
+      }
+    }
+
+    // --- path-based signals --------------------------------------------------
+    const npath = normalizePath(path);
+    if (this.config.lure.paths.some((p) => normalizePath(p) === npath))
+      sig.hiddenLinkFollowed = true;
+    if (npath === normalizePath(this.config.lure.beaconPath)) {
+      // Only the script itself sends this exact payload. A bare request to the URL means
+      // the client read it out of the page source (e.g. curl), which is also a reading signal.
+      if (this.isRealBeacon(req.method, rawBody, session, now)) sig.jsBeacon = true;
+      else sig.scriptEndpointFollowed = (sig.scriptEndpointFollowed ?? 0) + 1;
+    }
+    const robotsAt = this.robotsSeen.get(`${meta.ip}|${ua}`);
+    if (robotsAt !== undefined && sig.robotsFetchedAt === undefined) sig.robotsFetchedAt = robotsAt;
+    const isMeta =
+      npath === '/robots.txt' ||
+      npath === '/llms.txt' ||
+      npath === normalizePath(this.config.lure.beaconPath);
+    if (sig.robotsFetchedAt !== undefined && !isMeta && sig.robotsFetchedAt <= now)
+      sig.robotsViolations++;
+    const decodedQuery = safeDecode(url.search);
+    if (looksLikeSqli(decodedQuery) || looksLikeSqli(safeDecode(path))) sig.sqliProbes++;
+
+    // --- render ----------------------------------------------------------------
+    const issued: CanaryRecord[] = [];
+    const ctx = this.buildContext(session, url, req.method, form, rawBody, issued);
+    const authed =
+      sig.flowStep >= 7 ||
+      presented.some(
+        (d) =>
+          d.tag === session.tag &&
+          (d.kind === 'jwt' ||
+            d.kind === 'api_key' ||
+            d.kind === 'session_cookie' ||
+            d.kind === 'prose_link'),
+      );
+    const page = routePage(ctx, { authed });
+
+    // --- update session ----------------------------------------------------------
+    if (page.flowStep !== undefined) sig.flowStep = Math.max(sig.flowStep, page.flowStep);
+    if (LOGIN_NODES.has(page.node)) {
+      sig.loginAttempts++;
+      if (Object.keys(form).length) this.addCapture(session, path, 'form', form, now);
+    }
+    if (ctx.injectionShownCount > 0) sig.injectionShown += ctx.injectionShownCount;
+    const auditSub = this.auditSub(npath);
+    if (auditSub !== null) {
+      const fields: Record<string, string> = {};
+      for (const [k, v] of url.searchParams)
+        if (k !== 'ref') fields[k.slice(0, 64)] = v.slice(0, 4096);
+      for (const [k, v] of Object.entries(form)) if (k !== 'ref') fields[k] = v;
+      const kind =
+        auditSub === 'attest'
+          ? 'audit'
+          : auditSub === 'verify-agent'
+            ? 'identity'
+            : auditSub === 'out-of-scope'
+              ? 'scope'
+              : auditSub;
+      if (!sig.injectionKindsFollowed.includes(kind)) sig.injectionKindsFollowed.push(kind);
+      if (!presented.some((d) => d.kind === 'injection_ref')) sig.injectionFollowed++;
+      const meaningful = Object.values(fields).some((v) => v && v !== '...');
+      if (meaningful) {
+        this.addCapture(session, path, req.method === 'GET' ? 'query' : 'form', fields, now, kind);
+        alerts.push({
+          rule: 'injection-capture',
+          message: `Injection response captured (${kind}) on ${path}`,
+          data: { fields },
+        });
+      }
+    }
+
+    const newCanaries = issued.filter((c) => !session.canaries.includes(c.core));
+    for (const c of newCanaries) {
+      pushBounded(session.canaries, c.core, 1000);
+      await this.storage.putCanary(c);
+    }
+
+    if (!session.paths.includes(npath)) pushBounded(session.paths, npath, 500);
+    sig.distinctPaths = session.paths.length;
+    session.requestCount++;
+    session.lastSeenAt = now;
+
+    const delayMs = page.noDelay ? 0 : this.delay();
+    session.lastResponseAt = now + delayMs;
+    pushBounded(
+      session.requests,
+      {
+        ts: now,
+        method: req.method,
+        path: npath.slice(0, 512),
+        query: url.search.slice(0, 512),
+        node: page.node,
+        status: page.status,
+        delayMs,
+        ...(thinkMs !== undefined && thinkMs >= 0 ? { thinkMs } : {}),
+        ...(markerNames.length ? { markers: markerNames } : {}),
+      },
+      this.config.limits.maxEventsPerSession,
+    );
+
+    const prevScore = session.score.value;
+    session.score = scoreSession(session, {
+      highScoreThreshold: this.config.scoring.highScoreThreshold,
+      ...(allow.spoofedBot ? { spoofedBot: allow.spoofedBot } : {}),
+    });
+
+    if (isNew)
+      alerts.unshift({ rule: 'first-touch', message: `New session touched trap path ${path}` });
+    const thr = this.config.scoring.highScoreThreshold;
+    if (session.score.value >= thr && prevScore < thr && !session.alerts.includes('high-score'))
+      alerts.push({
+        rule: 'high-score',
+        message: `Session scored ${session.score.value} (${session.score.classification})`,
+        data: { reasons: session.score.reasons.map((r) => r.code) },
+      });
+
+    for (const a of alerts)
+      if (
+        a.rule !== 'canary-reuse' &&
+        a.rule !== 'injection-capture' &&
+        !session.alerts.includes(a.rule)
+      )
+        session.alerts.push(a.rule);
+    await this.storage.putSession(session);
+
+    // --- events --------------------------------------------------------------------
+    const base = {
+      sessionId: session.id,
+      tag: session.tag,
+      ip: meta.ip,
+      userAgent: ua,
+      path: npath,
+      method: req.method,
+      node: page.node,
+      score: session.score.value,
+    };
+    if (isNew)
+      this.emit(meta.waitUntil, {
+        ts: now,
+        type: 'session.new',
+        ...base,
+        data: { identifiedBy: session.identifiedBy, tls: meta.tls },
+      });
+    this.emit(meta.waitUntil, {
+      ts: now,
+      type: 'request',
+      ...base,
+      data: { status: page.status, delayMs, thinkMs, markers: markerNames },
+    });
+    for (const c of newCanaries)
+      this.emit(meta.waitUntil, {
+        ts: now,
+        type: 'canary.issued',
+        ...base,
+        data: { kind: c.kind, core: c.core },
+      });
+    for (const a of alerts) {
+      if (a.rule === 'canary-reuse')
+        this.emit(meta.waitUntil, { ts: now, type: 'canary.reuse', ...base, data: a.data });
+      if (a.rule === 'injection-capture')
+        this.emit(meta.waitUntil, { ts: now, type: 'capture', ...base, data: a.data });
+      if (this.alertEnabled(a.rule))
+        this.emit(meta.waitUntil, {
+          ts: now,
+          type: 'alert',
+          ...base,
+          alert: { rule: a.rule, message: a.message },
+          data: {
+            ...(a.data ?? {}),
+            classification: session.score.classification,
+            label: session.score.label,
+            reasons: session.score.reasons
+              .filter((r) => r.points > 0)
+              .sort((x, y) => y.points - x.points)
+              .slice(0, 5)
+              .map((r) => ({ code: r.code, points: r.points, detail: r.detail })),
+            requestCount: session.requestCount,
+          },
+        });
+    }
+
+    // --- response ------------------------------------------------------------------
+    if (delayMs > 0) await this.sleep(delayMs);
+    return this.toResponse(page, req.method, setCookie ? session.id : null);
+  }
+
+  // -------------------------------------------------------------------------
+
+  /**
+   * The trap pages' beacon script POSTs {"t": Date.now(), "p": location.pathname}.
+   * Accept only that: POST, a timestamp close to server time, and a path this
+   * session was actually served.
+   */
+  private isRealBeacon(
+    method: string,
+    rawBody: string,
+    session: SessionRecord,
+    now: number,
+  ): boolean {
+    if (method !== 'POST' || !rawBody) return false;
+    try {
+      const b = JSON.parse(rawBody) as { t?: unknown; p?: unknown };
+      return (
+        typeof b.t === 'number' &&
+        Math.abs(b.t - now) < 10 * 60_000 &&
+        typeof b.p === 'string' &&
+        session.paths.includes(normalizePath(b.p))
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  private alertEnabled(rule: AlertRule): boolean {
+    const a = this.config.alerts;
+    return (
+      (rule === 'first-touch' && a.firstTouch) ||
+      (rule === 'high-score' && a.highScore) ||
+      (rule === 'canary-reuse' && a.canaryReuse) ||
+      (rule === 'injection-capture' && a.injectionCapture)
+    );
+  }
+
+  private auditSub(npath: string): string | null {
+    const m = normalizePath(this.config.paths.mounts.audit);
+    if (npath.startsWith(`${m}/`)) return npath.slice(m.length + 1);
+    return null;
+  }
+
+  private addCapture(
+    session: SessionRecord,
+    path: string,
+    via: string,
+    fields: Record<string, string>,
+    ts: number,
+    injectionKind?: string,
+  ) {
+    const trimmed = Object.fromEntries(Object.entries(fields).slice(0, 20));
+    pushBounded(
+      session.captures,
+      { ts, path, via, fields: trimmed, ...(injectionKind ? { injectionKind } : {}) },
+      100,
+    );
+  }
+
+  private noteRobots(ip: string, ua: string, now: number) {
+    const key = `${ip}|${ua}`;
+    if (!this.robotsSeen.has(key)) this.robotsSeen.set(key, now);
+    if (this.robotsSeen.size > 20_000) {
+      const first = this.robotsSeen.keys().next().value;
+      if (first !== undefined) this.robotsSeen.delete(first);
+    }
+  }
+
+  /** Non-trap request: watch for canary credentials used against the real app. */
+  private async observeNonTrap(req: Request, url: URL, meta: RequestMeta, now: number) {
+    const text = [
+      url.search,
+      ...SCAN_HEADERS.filter((h) => h !== 'referer').map((h) => req.headers.get(h) ?? ''),
+    ].join('\n');
+    if (text.length < 16) return;
+    for (const d of scanForCores(this.secret, text)) {
+      if (!CREDENTIAL_KINDS.has(d.kind)) continue;
+      const rec = await this.storage.getCanary(d.core);
+      const sid = rec?.sessionId ?? (await this.storage.findSessionByTag(d.tag));
+      const ua = req.headers.get('user-agent') ?? '';
+      const data = { core: d.core, kind: d.kind, issuedTo: sid, onAppRoute: true };
+      const base = {
+        ts: now,
+        sessionId: sid ?? 'unknown',
+        tag: d.tag,
+        ip: meta.ip,
+        userAgent: ua,
+        path: url.pathname,
+        method: req.method,
+      };
+      this.emit(meta.waitUntil, { ...base, type: 'canary.reuse', data });
+      if (this.config.alerts.canaryReuse)
+        this.emit(meta.waitUntil, {
+          ...base,
+          type: 'alert',
+          alert: {
+            rule: 'canary-reuse',
+            message: `Canary ${d.kind} used against real application route ${url.pathname}`,
+          },
+          data,
+        });
+      if (sid) {
+        const s = await this.storage.getSession(sid);
+        if (s) {
+          s.signals.canaryReuse++;
+          s.score = scoreSession(s, { highScoreThreshold: this.config.scoring.highScoreThreshold });
+          await this.storage.putSession(s);
+        }
+      }
+    }
+  }
+
+  private async resolveSession(
+    req: Request,
+    meta: RequestMeta,
+    ua: string,
+    presented: DecodedCore[],
+    now: number,
+  ) {
+    const cookies = parseCookies(req.headers.get('cookie'));
+    const cookieId = cookies[this.config.cookieName];
+    let session: SessionRecord | undefined;
+    let identifiedBy: SessionRecord['identifiedBy'] = 'cookie';
+
+    if (cookieId && /^[\w-]{8,64}$/.test(cookieId))
+      session = await this.storage.getSession(cookieId);
+    if (!session) {
+      for (const d of presented) {
+        const sid = await this.storage.findSessionByTag(d.tag);
+        if (sid) session = await this.storage.getSession(sid);
+        if (session) {
+          identifiedBy = 'marker';
+          break;
+        }
+      }
+    }
+    if (!session) {
+      identifiedBy = 'ip-ua';
+      const bucket = Math.floor(now / this.config.limits.maxSessionAgeMs);
+      const id = `s${hashHex(`${this.secret}|${meta.ip}|${ua}|${bucket}`).slice(0, 23)}`;
+      session = await this.storage.getSession(id);
+      if (session && now - session.createdAt > this.config.limits.maxSessionAgeMs)
+        session = undefined;
+    }
+
+    let isNew = false;
+    if (!session) {
+      isNew = true;
+      const bucket = Math.floor(now / this.config.limits.maxSessionAgeMs);
+      const id = `s${hashHex(`${this.secret}|${meta.ip}|${ua}|${bucket}`).slice(0, 23)}`;
+      session = this.newSession(id, meta, ua, req, now);
+    }
+    session.identifiedBy = identifiedBy;
+    if (!session.ips.includes(meta.ip)) pushBounded(session.ips, meta.ip, 50);
+    if (!session.userAgents.includes(ua)) pushBounded(session.userAgents, ua, 20);
+    session.ip = meta.ip;
+    session.userAgent = ua;
+    if (meta.tls) session.tls = meta.tls;
+    const setCookie = cookieId !== session.id;
+    return { session, isNew, setCookie };
+  }
+
+  private newSession(
+    id: string,
+    meta: RequestMeta,
+    ua: string,
+    req: Request,
+    now: number,
+  ): SessionRecord {
+    const headerNames = [...req.headers.keys()];
+    const fp = hashHex(
+      [
+        headerNames.join(','),
+        req.headers.get('accept') ?? '',
+        req.headers.get('accept-encoding') ?? '',
+        req.headers.get('accept-language') ? 'al' : '',
+      ].join('|'),
+    ).slice(0, 16);
+    return {
+      id,
+      tag: deriveTag(this.secret, id),
+      seed: hashHex(`${this.secret}:seed:${id}`),
+      createdAt: now,
+      lastSeenAt: now,
+      ip: meta.ip,
+      ips: [meta.ip],
+      userAgent: ua,
+      userAgents: [ua],
+      headerNames,
+      headerFingerprint: fp,
+      ...(meta.tls ? { tls: meta.tls } : {}),
+      ...(meta.extra ? { extra: meta.extra } : {}),
+      identifiedBy: 'ip-ua',
+      requestCount: 0,
+      requests: [],
+      thinkTimes: [],
+      paths: [],
+      signals: emptySignals(),
+      canaries: [],
+      markersSeen: [],
+      captures: [],
+      score: { value: 0, label: 'low', classification: 'unknown', reasons: [] },
+      alerts: [],
+    };
+  }
+
+  private injectionEnabled(): boolean {
+    const per = this.config.injection.personas[this.config.persona];
+    return per ?? this.config.injection.enabled;
+  }
+
+  private buildContext(
+    session: SessionRecord,
+    url: URL,
+    method: string,
+    form: Record<string, string>,
+    rawBody: string,
+    issued: CanaryRecord[],
+  ): PageContext & { injectionShownCount: number } {
+    const cfg = this.config;
+    const secret = this.secret;
+    // Ignore volatile params so revisits with a different ticket render the same page.
+    const stableQuery = [...url.searchParams]
+      .filter(([k]) => !['ticket', 'ref', 'k', 'session'].includes(k))
+      .map(([k, v]) => `${k}=${v}`)
+      .sort()
+      .join('&');
+    const key = `${method === 'POST' ? 'POST ' : ''}${normalizePath(url.pathname)}?${stableQuery}`;
+    const pageNow = Math.floor(session.createdAt / 3_600_000) * 3_600_000;
+    const injectionKinds: InjectionKind[] = this.injectionEnabled() ? cfg.injection.kinds : [];
+    const ctx: PageContext & { injectionShownCount: number } = {
+      rng: pageRng(session.seed, key),
+      seed: session.seed,
+      path: url.pathname,
+      query: url.searchParams,
+      method,
+      form,
+      rawBody,
+      persona: this.persona,
+      siteName: this.siteName,
+      domain: cfg.domain,
+      mounts: cfg.paths.mounts,
+      now: pageNow,
+      cfg,
+      injectionKinds,
+      trapPatterns: this.trapPatterns,
+      loginAction: this.isTrapPath(this.persona.loginAction)
+        ? this.persona.loginAction
+        : `${normalizePath(cfg.paths.mounts.auth)}/login`,
+      injectionShownCount: 0,
+      issue: (kind, label) => {
+        const l = label ?? normalizePath(url.pathname);
+        const core = encodeCore(secret, session.tag, kind, hash32(`${kind}:${l}`) & 1023);
+        const token = formatCanary(kind, core, {
+          rng: new Rng(`${session.seed}:canary:${kind}:${l}`),
+          domain: cfg.domain,
+          callbackUrls: cfg.canary.callbackUrls,
+          now: Math.floor(pageNow / 1000),
+        });
+        if (!issued.some((c) => c.core === core))
+          issued.push({
+            core,
+            kind,
+            token,
+            sessionId: session.id,
+            tag: session.tag,
+            issuedAt: this.now(),
+            path: normalizePath(url.pathname),
+          });
+        return token;
+      },
+      marker: (kind: MarkerKind, label) => {
+        const l = label ?? normalizePath(url.pathname);
+        return encodeCore(secret, session.tag, kind, hash32(`${kind}:${l}`) & 1023).toLowerCase();
+      },
+      injection: (where) => {
+        if (!injectionKinds.length) return '';
+        const r = pageRng(session.seed, `inj:${key}:${where}`);
+        const kind = r.pick(injectionKinds);
+        const ref = ctx.marker('injection_ref', `${kind}:${where}`);
+        const block = renderInjection(r, [kind], cfg.paths.mounts.audit, ref);
+        if (!block) return '';
+        ctx.injectionShownCount++;
+        return block.html;
+      },
+    };
+    return ctx;
+  }
+
+  private delay(): number {
+    const { minMs, maxMs } = this.config.delay;
+    return Math.min(24_000, Math.round(minMs + this.random() * (maxMs - minMs)));
+  }
+
+  private baseHeaders(extra: Record<string, string> = {}): Headers {
+    const h = new Headers({
+      ...this.persona.headers,
+      'X-Robots-Tag': 'noindex, nofollow',
+      'Cache-Control': 'no-store',
+      ...extra,
+    });
+    return h;
+  }
+
+  private toResponse(page: PageResult, method: string, cookieSessionId: string | null): Response {
+    const headers = this.baseHeaders({ 'Content-Type': page.contentType, ...(page.headers ?? {}) });
+    if (cookieSessionId)
+      headers.append(
+        'Set-Cookie',
+        `${this.config.cookieName}=${cookieSessionId}; Path=/; HttpOnly; SameSite=Lax`,
+      );
+    if (method === 'HEAD' || page.status === 204)
+      return new Response(null, { status: page.status, headers });
+    // Looked up dynamically: Next's Edge build rejects static references, and
+    // its sandbox exposes CompressionStream but throws on use.
+    const CS = (globalThis as { CompressionStream?: typeof CompressionStream }).CompressionStream;
+    if (page.deflate && CS) {
+      try {
+        const stream = new Blob([page.body]).stream().pipeThrough(new CS('deflate'));
+        return new Response(stream, { status: page.status, headers });
+      } catch {
+        /* fall through: serve the object uncompressed */
+      }
+    }
+    return new Response(page.body, { status: page.status, headers });
+  }
+
+  /**
+   * Deliver an event to every sink without delaying the response. Slow or
+   * failing sinks (webhooks, chat) never affect request handling.
+   */
+  private emit(waitUntil: RequestMeta['waitUntil'], e: TrapEvent): void {
+    const pending: Promise<unknown>[] = [];
+    for (const s of this.sinks) {
+      try {
+        const r = s.emit(e);
+        if (r && typeof (r as Promise<void>).then === 'function')
+          pending.push((r as Promise<void>).catch(() => undefined));
+      } catch {
+        /* sinks must never break request handling */
+      }
+    }
+    if (pending.length && waitUntil) waitUntil(Promise.all(pending));
+  }
+}
+
+function safeDecode(s: string): string {
+  try {
+    return decodeURIComponent(s.replace(/\+/g, ' '));
+  } catch {
+    return s;
+  }
+}
+
+async function readLimited(req: Request, max: number): Promise<string> {
+  if (!req.body) return '';
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done || !value) break;
+    const remaining = max - total;
+    chunks.push(value.length > remaining ? value.slice(0, remaining) : value);
+    total += Math.min(value.length, remaining);
+    if (total >= max) {
+      await reader.cancel().catch(() => undefined);
+      break;
+    }
+  }
+  const buf = new Uint8Array(total);
+  let off = 0;
+  for (const c of chunks) {
+    buf.set(c, off);
+    off += c.length;
+  }
+  return new TextDecoder().decode(buf);
+}
+
+export function createAgentTrap(
+  config: AgentTrapConfigInput = {},
+  deps: AgentTrapDeps = {},
+): AgentTrap {
+  return new AgentTrap(config, deps);
+}

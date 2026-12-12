@@ -1,0 +1,93 @@
+# Default values for agent-trap.
+
+image:
+  repository: agenttrap/agent-trap
+  # Defaults to the chart appVersion.
+  tag: ''
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+nameOverride: ''
+fullnameOverride: ''
+
+# agent-trap.config.yaml (core options + a `server:` section). See deploy/compose/agent-trap.config.yaml.
+config:
+  persona: saas
+  # server:
+  #   dashboard:
+  #     url: https://agent-trap-admin.internal.example.com
+
+secret:
+  # Create a Secret with the values below. AGENT_TRAP_SECRET and AGENT_TRAP_ADMIN_TOKEN are
+  # generated once (and kept across upgrades) when not provided.
+  create: true
+  # Use an existing Secret instead (keys are passed as env vars, e.g. AGENT_TRAP_SECRET,
+  # AGENT_TRAP_ADMIN_TOKEN, AGENT_TRAP_SLACK_WEBHOOK_URL).
+  existingSecret: ''
+  values: {}
+    # AGENT_TRAP_SLACK_WEBHOOK_URL: https://hooks.slack.com/services/...
+
+# Extra plain environment variables (non-secret), e.g. AGENT_TRAP_UPSTREAM or OTEL_EXPORTER_OTLP_ENDPOINT.
+env: {}
+
+persistence:
+  # SQLite database + generated files. Disable for ephemeral (emptyDir) storage.
+  enabled: true
+  size: 1Gi
+  storageClass: ''
+  accessModes: [ReadWriteOnce]
+  existingClaim: ''
+
+# Trap traffic. Route trap paths here from your ingress/proxy, or expose it as a decoy host.
+service:
+  type: ClusterIP
+  port: 8080
+  annotations: {}
+
+# Admin API, dashboard and /metrics. Keep it internal.
+adminService:
+  type: ClusterIP
+  port: 9090
+  annotations: {}
+
+# Decoy-host mode: expose the trap on its own hostname (setup 1 in deploy/README.md).
+ingress:
+  enabled: false
+  className: ''
+  annotations: {}
+  hosts:
+    - host: admin-old.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+
+serviceMonitor:
+  enabled: false
+  interval: 30s
+  labels: {}
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    memory: 256Mi
+
+podAnnotations: {}
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  fsGroup: 65532
+  seccompProfile:
+    type: RuntimeDefault
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: [ALL]
+
+nodeSelector: {}
+tolerations: []
+affinity: {}

@@ -1,0 +1,40 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "agent-trap.fullname" . }}
+  labels:
+    {{- include "agent-trap.labels" . | nindent 4 }}
+  {{- with .Values.service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ .Values.service.type }}
+  ports:
+    - name: trap
+      port: {{ .Values.service.port }}
+      targetPort: trap
+      protocol: TCP
+  selector:
+    {{- include "agent-trap.selectorLabels" . | nindent 4 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "agent-trap.fullname" . }}-admin
+  labels:
+    {{- include "agent-trap.labels" . | nindent 4 }}
+    app.kubernetes.io/component: admin
+  {{- with .Values.adminService.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ .Values.adminService.type }}
+  ports:
+    - name: admin
+      port: {{ .Values.adminService.port }}
+      targetPort: admin
+      protocol: TCP
+  selector:
+    {{- include "agent-trap.selectorLabels" . | nindent 4 }}

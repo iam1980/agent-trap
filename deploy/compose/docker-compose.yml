@@ -1,0 +1,51 @@
+# agent-trap demo: a stand-in app behind Caddy (port 8080) or nginx (port 8081),
+# with every trap path routed to agent-trap.
+#
+#   docker compose up --build                     # Caddy on http://localhost:8080
+#   docker compose --profile nginx up --build     # also nginx on http://localhost:8081
+#
+#   curl localhost:8080/           → the app
+#   curl localhost:8080/.env       → agent-trap
+#   curl localhost:9090/metrics    → admin API (bound to localhost only)
+
+services:
+  app:
+    image: traefik/whoami:v1.10 # stands in for your real application
+
+  agent-trap:
+    build:
+      context: ../..
+      dockerfile: docker/Dockerfile
+    image: agenttrap/agent-trap:local
+    environment:
+      # Optional: if unset, a secret is generated once and kept in the data volume.
+      AGENT_TRAP_SECRET: ${AGENT_TRAP_SECRET:-}
+      AGENT_TRAP_ADMIN_TOKEN: ${AGENT_TRAP_ADMIN_TOKEN:-}
+    volumes:
+      - agent-trap-data:/data
+      - ./agent-trap.config.yaml:/app/agent-trap.config.yaml:ro
+    ports:
+      - '127.0.0.1:9090:9090' # admin API: never publish this publicly
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2
+    ports:
+      - '8080:80'
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ../caddy/agent-trap.caddy:/etc/caddy/agent-trap.caddy:ro
+    depends_on: [app, agent-trap]
+
+  nginx:
+    image: nginx:1.27-alpine
+    profiles: [nginx]
+    ports:
+      - '8081:80'
+    volumes:
+      - ../nginx/example-site.conf:/etc/nginx/conf.d/default.conf:ro
+      - ../nginx/agent-trap.locations.conf:/etc/nginx/snippets/agent-trap.locations.conf:ro
+    depends_on: [app, agent-trap]
+
+volumes:
+  agent-trap-data:

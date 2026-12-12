@@ -1,0 +1,19 @@
+agent-trap is running.
+
+Trap traffic:   service/{{ include "agent-trap.fullname" . }} port {{ .Values.service.port }}
+{{- if .Values.ingress.enabled }}
+Decoy host(s):  {{ range .Values.ingress.hosts }}{{ .host }} {{ end }}
+{{- else }}
+                Route trap paths to it from your ingress/proxy (see deploy/README.md), or enable
+                `ingress` to expose it as a decoy host.
+{{- end }}
+
+Dashboard and admin API (keep internal):
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "agent-trap.fullname" . }}-admin 9090:{{ .Values.adminService.port }}
+  open http://localhost:9090/   (user: anything, password: the admin token)
+
+Admin token:
+  kubectl -n {{ .Release.Namespace }} get secret {{ include "agent-trap.secretName" . }} -o jsonpath='{.data.AGENT_TRAP_ADMIN_TOKEN}' | base64 -d
+
+Trace a leaked credential:
+  kubectl -n {{ .Release.Namespace }} exec deploy/{{ include "agent-trap.fullname" . }} -- /nodejs/bin/node /app/agent-trap.mjs canary check 'AKIA...'

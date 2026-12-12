@@ -1,0 +1,42 @@
+{
+  "name": "@agent-trap/server",
+  "version": "0.1.0",
+  "description": "Standalone agent-trap server and CLI: run behind nginx/Caddy/Traefik or in front of your app.",
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "bin": {
+    "agent-trap": "./dist/cli.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "build": "node scripts/embed-dashboard.mjs && tsc -p tsconfig.build.json",
+    "bundle": "node scripts/embed-dashboard.mjs && esbuild src/cli.ts --bundle --platform=node --format=esm --target=node22 --external:node:* --outfile=bundle/agent-trap.mjs --banner:js=\"import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);\"",
+    "typecheck": "node scripts/embed-dashboard.mjs && tsc -p tsconfig.json --noEmit",
+    "test": "node scripts/embed-dashboard.mjs && vitest run",
+    "snippets": "node dist/cli.js snippet nginx > ../../deploy/nginx/agent-trap.locations.conf && node dist/cli.js snippet caddy > ../../deploy/caddy/agent-trap.caddy && node dist/cli.js snippet traefik > ../../deploy/traefik/agent-trap.yml",
+    "embed": "node scripts/embed-dashboard.mjs"
+  },
+  "dependencies": {
+    "@agent-trap/core": "workspace:*",
+    "yaml": "^2.5.0",
+    "zod": "^3.23.0",
+    "@agent-trap/sinks": "workspace:*"
+  },
+  "devDependencies": {
+    "esbuild": "^0.24.0",
+    "happy-dom": "^20.0.0"
+  }
+}

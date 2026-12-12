@@ -1,0 +1,37 @@
+{
+  "name": "@agent-trap/core",
+  "version": "0.1.0",
+  "description": "Framework-agnostic engine for agent-trap: deterministic maze, canary tokens, fingerprinting and scoring.",
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "sideEffects": false,
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "bench": "vitest run test/perf.test.ts"
+  },
+  "dependencies": {
+    "@noble/hashes": "^1.5.0",
+    "zod": "^3.23.0"
+  },
+  "keywords": [
+    "honeypot",
+    "deception",
+    "ai-agent",
+    "security",
+    "canary",
+    "tarpit"
+  ]
+}

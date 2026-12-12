@@ -1,0 +1,29 @@
+{
+  "name": "@agent-trap/lure",
+  "version": "0.1.0",
+  "description": "Hidden lure links for static sites: lead AI agents to your agent-trap decoy, invisible to people.",
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./lure.min.js": "./dist/lure.min.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "sideEffects": false,
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json && esbuild src/browser.ts --bundle --minify --format=iife --target=es2017 --outfile=dist/lure.min.js",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "esbuild": "^0.24.0",
+    "happy-dom": "^20.0.0"
+  }
+}

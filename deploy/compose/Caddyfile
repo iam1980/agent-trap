@@ -1,0 +1,5 @@
+# Demo site: trap paths go to agent-trap, everything else to the app.
+:80 {
+	import /etc/caddy/agent-trap.caddy
+	reverse_proxy app:80
+}

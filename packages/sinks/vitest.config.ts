@@ -1,0 +1,8 @@
+import { defineConfig } from 'vitest/config';
+
+export default defineConfig({
+  resolve: {
+    alias: { '@agent-trap/core': new URL('../core/src/index.ts', import.meta.url).pathname },
+  },
+  test: { include: ['test/**/*.test.ts'], testTimeout: 30_000 },
+});

@@ -1,0 +1,12 @@
+node_modules/
+dist/
+coverage/
+*.log
+*.tsbuildinfo
+.env
+*.sqlite
+bundle/
+packages/server/src/dashboard/assets.generated.ts
+.DS_Store
+# runtime data (SQLite db, generated secret)
+data/

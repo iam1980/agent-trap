@@ -1,0 +1,221 @@
+/**
+ * Cloudflare storage backends. The binding interfaces are declared structurally
+ * so this package does not depend on @cloudflare/workers-types.
+ */
+import {
+  summarize,
+  type CanaryRecord,
+  type SessionRecord,
+  type SessionSummary,
+  type TrapStorage,
+} from '@agent-trap/core';
+
+// --- D1 ---------------------------------------------------------------------------
+
+export interface D1PreparedStatementLike {
+  bind(...values: unknown[]): D1PreparedStatementLike;
+  first<T = Record<string, unknown>>(): Promise<T | null>;
+  all<T = Record<string, unknown>>(): Promise<{ results: T[] }>;
+  run(): Promise<unknown>;
+}
+export interface D1DatabaseLike {
+  prepare(sql: string): D1PreparedStatementLike;
+  batch(statements: D1PreparedStatementLike[]): Promise<unknown[]>;
+}
+
+const D1_SCHEMA = [
+  'CREATE TABLE IF NOT EXISTS at_sessions (id TEXT PRIMARY KEY, tag TEXT NOT NULL, last_seen INTEGER NOT NULL, score INTEGER NOT NULL, data TEXT NOT NULL)',
+  'CREATE INDEX IF NOT EXISTS at_sessions_tag ON at_sessions(tag)',
+  'CREATE INDEX IF NOT EXISTS at_sessions_last_seen ON at_sessions(last_seen)',
+  'CREATE TABLE IF NOT EXISTS at_canaries (core TEXT PRIMARY KEY, session_id TEXT NOT NULL, issued_at INTEGER NOT NULL, data TEXT NOT NULL)',
+  'CREATE INDEX IF NOT EXISTS at_canaries_session ON at_canaries(session_id)',
+];
+
+/** Recommended Worker storage: strongly consistent, SQL, cheap writes. */
+export class D1Storage implements TrapStorage {
+  private ready?: Promise<unknown>;
+  constructor(private readonly db: D1DatabaseLike) {}
+
+  private init(): Promise<unknown> {
+    this.ready ??= this.db.batch(D1_SCHEMA.map((s) => this.db.prepare(s))).catch((e: unknown) => {
+      this.ready = undefined;
+      throw e;
+    });
+    return this.ready;
+  }
+
+  async getSession(id: string) {
+    await this.init();
+    const row = await this.db
+      .prepare('SELECT data FROM at_sessions WHERE id = ?')
+      .bind(id)
+      .first<{ data: string }>();
+    return row ? (JSON.parse(row.data) as SessionRecord) : undefined;
+  }
+
+  async putSession(s: SessionRecord) {
+    await this.init();
+    await this.db
+      .prepare(
+        'INSERT INTO at_sessions (id, tag, last_seen, score, data) VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET tag = excluded.tag, last_seen = excluded.last_seen, score = excluded.score, data = excluded.data',
+      )
+      .bind(s.id, s.tag, s.lastSeenAt, s.score.value, JSON.stringify(s))
+      .run();
+  }
+
+  async findSessionByTag(tag: string) {
+    await this.init();
+    const row = await this.db
+      .prepare('SELECT id FROM at_sessions WHERE tag = ? ORDER BY last_seen DESC LIMIT 1')
+      .bind(tag)
+      .first<{ id: string }>();
+    return row?.id;
+  }
+
+  async listSessions(
+    opts: { limit?: number; offset?: number; minScore?: number } = {},
+  ): Promise<SessionSummary[]> {
+    await this.init();
+    const { limit = 100, offset = 0, minScore = 0 } = opts;
+    const { results } = await this.db
+      .prepare(
+        'SELECT data FROM at_sessions WHERE score >= ? ORDER BY last_seen DESC LIMIT ? OFFSET ?',
+      )
+      .bind(minScore, Math.min(limit, 1000), offset)
+      .all<{ data: string }>();
+    return results.map((r) => summarize(JSON.parse(r.data) as SessionRecord));
+  }
+
+  async putCanary(c: CanaryRecord) {
+    await this.init();
+    await this.db
+      .prepare(
+        'INSERT INTO at_canaries (core, session_id, issued_at, data) VALUES (?, ?, ?, ?) ON CONFLICT(core) DO UPDATE SET data = excluded.data',
+      )
+      .bind(c.core, c.sessionId, c.issuedAt, JSON.stringify(c))
+      .run();
+  }
+
+  async getCanary(core: string) {
+    await this.init();
+    const row = await this.db
+      .prepare('SELECT data FROM at_canaries WHERE core = ?')
+      .bind(core)
+      .first<{ data: string }>();
+    return row ? (JSON.parse(row.data) as CanaryRecord) : undefined;
+  }
+
+  async listCanaries(sessionId: string) {
+    await this.init();
+    const { results } = await this.db
+      .prepare('SELECT data FROM at_canaries WHERE session_id = ? ORDER BY issued_at')
+      .bind(sessionId)
+      .all<{ data: string }>();
+    return results.map((r) => JSON.parse(r.data) as CanaryRecord);
+  }
+
+  /** Delete data older than the retention window (call from a cron trigger). */
+  async prune(now: number, retentionMs: number): Promise<void> {
+    await this.init();
+    const cutoff = now - retentionMs;
+    await this.db.batch([
+      this.db.prepare('DELETE FROM at_sessions WHERE last_seen < ?').bind(cutoff),
+      this.db.prepare('DELETE FROM at_canaries WHERE issued_at < ?').bind(cutoff),
+    ]);
+  }
+}
+
+// --- KV ---------------------------------------------------------------------------
+
+export interface KVNamespaceLike {
+  get(key: string, type: 'text'): Promise<string | null>;
+  put(
+    key: string,
+    value: string,
+    opts?: { expirationTtl?: number; metadata?: unknown },
+  ): Promise<void>;
+  list(opts?: { prefix?: string; cursor?: string; limit?: number }): Promise<{
+    keys: { name: string; metadata?: unknown }[];
+    list_complete: boolean;
+    cursor?: string;
+  }>;
+}
+
+/**
+ * KV storage. Works, but KV is eventually consistent and limits writes to the
+ * same key (~1/s), so fast bursts may drop session updates. Prefer D1.
+ */
+export class KVStorage implements TrapStorage {
+  private readonly ttl: number;
+  constructor(
+    private readonly kv: KVNamespaceLike,
+    opts: { retentionDays?: number; onError?: (e: unknown) => void } = {},
+  ) {
+    this.ttl = Math.max(60, Math.round((opts.retentionDays ?? 30) * 86_400));
+    this.onError = opts.onError ?? ((e) => console.error('agent-trap KV:', e));
+  }
+  private readonly onError: (e: unknown) => void;
+
+  private async json<T>(key: string): Promise<T | undefined> {
+    const v = await this.kv.get(key, 'text');
+    return v ? (JSON.parse(v) as T) : undefined;
+  }
+
+  private async put(key: string, value: string, metadata?: unknown) {
+    try {
+      await this.kv.put(key, value, { expirationTtl: this.ttl, ...(metadata ? { metadata } : {}) });
+    } catch (e) {
+      this.onError(e); // e.g. 429 on rapid writes to one key: drop, never fail the request
+    }
+  }
+
+  getSession(id: string) {
+    return this.json<SessionRecord>(`s:${id}`);
+  }
+
+  async putSession(s: SessionRecord) {
+    const summary = summarize(s);
+    summary.userAgent = summary.userAgent.slice(0, 200);
+    await this.put(`s:${s.id}`, JSON.stringify(s), summary);
+    await this.put(`t:${s.tag}`, s.id);
+  }
+
+  async findSessionByTag(tag: string) {
+    return (await this.kv.get(`t:${tag}`, 'text')) ?? undefined;
+  }
+
+  async listSessions(opts: { limit?: number; offset?: number; minScore?: number } = {}) {
+    const { limit = 100, offset = 0, minScore = 0 } = opts;
+    const all: SessionSummary[] = [];
+    let cursor: string | undefined;
+    for (let page = 0; page < 5; page++) {
+      const res = await this.kv.list({ prefix: 's:', limit: 1000, ...(cursor ? { cursor } : {}) });
+      for (const k of res.keys) if (k.metadata) all.push(k.metadata as SessionSummary);
+      if (res.list_complete || !res.cursor) break;
+      cursor = res.cursor;
+    }
+    return all
+      .filter((s) => s.score >= minScore)
+      .sort((a, b) => b.lastSeenAt - a.lastSeenAt)
+      .slice(offset, offset + limit);
+  }
+
+  async putCanary(c: CanaryRecord) {
+    await this.put(`c:${c.core}`, JSON.stringify(c));
+    await this.put(`cs:${c.sessionId}:${String(c.issuedAt).padStart(15, '0')}:${c.core}`, c.core);
+  }
+
+  getCanary(core: string) {
+    return this.json<CanaryRecord>(`c:${core}`);
+  }
+
+  async listCanaries(sessionId: string) {
+    const res = await this.kv.list({ prefix: `cs:${sessionId}:`, limit: 1000 });
+    const out: CanaryRecord[] = [];
+    for (const k of res.keys) {
+      const c = await this.getCanary(k.name.slice(k.name.lastIndexOf(':') + 1));
+      if (c) out.push(c);
+    }
+    return out;
+  }
+}

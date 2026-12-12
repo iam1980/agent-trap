@@ -1,0 +1,47 @@
+# @agent-trap/next
+
+agent-trap for Next.js. Works as `proxy.ts` (Next 16+, Node runtime) or `middleware.ts` (Edge
+runtime). Both are tested end-to-end against a real `next build`.
+
+```bash
+npm install @agent-trap/next
+```
+
+```ts
+// proxy.ts
+import { agentTrapProxy } from '@agent-trap/next';
+
+export const proxy = agentTrapProxy({ secret: process.env.AGENT_TRAP_SECRET });
+export const config = { matcher: ['/((?!_next/static|_next/image|favicon.ico).*)'] };
+```
+
+Already have a middleware? Use `export const proxy = withAgentTrap(yourMiddleware, config)`.
+
+**Safe defaults.** Next cannot tell the trap which routes your app owns. By default the maze
+therefore lives under `/_auth`, `/_admin`, `/_api/internal` and similar paths: App Router folders
+starting with `_` are private and never become routes. Common app paths (`/login`, `/admin`,
+`/console`, `/graphql`, `/config.json`, `/internal/*`, `/mcp`) are not trapped. Leak and entry
+paths (`/.env`, `/.git`, `/wp-login.php`, `/actuator`, `/api/openapi.json`, …) are. Pass
+`{ safeDefaults: false }` as the second argument to use the full path set, and list your routes
+in `appRoutes` to fail fast on overlaps.
+
+**Storage.** In-memory sessions survive only inside one server process. That is fine for
+`next start`, but on Vercel/serverless each instance has its own memory. Use Redis over REST
+(Upstash-compatible) there:
+
+```ts
+import { agentTrapProxy, RedisRestStorage } from '@agent-trap/next';
+
+export const proxy = agentTrapProxy(
+  { secret: process.env.AGENT_TRAP_SECRET },
+  {
+    storage: new RedisRestStorage({
+      url: process.env.UPSTASH_REDIS_REST_URL!,
+      token: process.env.UPSTASH_REDIS_REST_TOKEN!,
+    }),
+  },
+);
+```
+
+The client IP is the first `X-Forwarded-For` entry, which is correct on Vercel and behind a proxy
+you control. Pass `getClientIp` if `next start` is exposed directly.

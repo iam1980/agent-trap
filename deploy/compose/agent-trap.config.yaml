@@ -1,0 +1,29 @@
+# agent-trap configuration (all keys optional — these are the defaults unless noted).
+# Full schema: packages/core/src/config.ts. Env vars override this file.
+#
+# If you change persona or paths, regenerate the proxy snippets:
+#   docker compose run --rm agent-trap /app/agent-trap.mjs snippet caddy > ../caddy/agent-trap.caddy
+
+persona: saas # saas | wordpress | spring | laravel | django
+# siteName: "Acme Admin"
+domain: corp.internal # fake internal domain used in leaked hostnames/emails
+
+delay:
+  minMs: 1000
+  maxMs: 4000 # hard cap 24000
+
+injection:
+  enabled: false # optional prompt-injection layer (identity / scope-stop prompts)
+
+allowlist:
+  ips: [] # e.g. ["203.0.113.0/24"] for your own scanners
+  verifiedBots: [googlebot, bingbot]
+
+canary:
+  callbackUrls: [] # e.g. ["https://{token}.canary.example.com/hook"]
+
+server:
+  # upstream: http://app:80   # alternative to a reverse proxy: put agent-trap in front of the app
+  storage:
+    type: sqlite
+    retentionDays: 30

@@ -1,0 +1,10 @@
+**/node_modules
+**/dist
+**/bundle
+**/coverage
+**/data
+.git
+.github
+deploy
+examples
+*.log

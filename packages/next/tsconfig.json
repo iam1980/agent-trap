@@ -1,0 +1,13 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "..",
+    "noEmit": true,
+    "types": ["node"],
+    "paths": {
+      "@agent-trap/core": ["../core/src/index.ts"],
+      "@agent-trap/sinks": ["../sinks/src/index.ts"]
+    }
+  },
+  "include": ["src", "test"]
+}

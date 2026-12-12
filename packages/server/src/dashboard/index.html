@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex,nofollow" />
+    <title>agent-trap dashboard</title>
+    <link rel="stylesheet" href="dashboard.css" />
+  </head>
+  <body>
+    <header>
+      <a class="brand" href="#/">agent-trap</a>
+      <div id="stats"></div>
+      <form id="lookup" role="search">
+        <input
+          id="lookup-text"
+          placeholder="Paste a token or text to trace canaries"
+          aria-label="Canary lookup"
+        />
+        <button type="submit">Look up</button>
+      </form>
+    </header>
+    <main id="main"></main>
+    <script src="dashboard.js"></script>
+  </body>
+</html>

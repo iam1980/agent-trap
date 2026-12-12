@@ -1,0 +1,32 @@
+{
+  "name": "@agent-trap/sinks",
+  "version": "0.1.0",
+  "description": "Alert and event sinks for agent-trap: webhook, Slack, Teams, Discord, OTLP (any runtime); syslog and file (Node).",
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./node": {
+      "types": "./dist/node.d.ts",
+      "import": "./dist/node.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "sideEffects": false,
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@agent-trap/core": "workspace:*",
+    "zod": "^3.23.0"
+  }
+}

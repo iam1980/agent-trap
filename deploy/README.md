@@ -1,0 +1,130 @@
+# Deploying agent-trap
+
+The container (`docker/Dockerfile`) serves the whole trap. The only question is how requests
+reach it. Pick one of three setups:
+
+| Setup                                                                  | When to use it                                           | Extra software             |
+| ---------------------------------------------------------------------- | -------------------------------------------------------- | -------------------------- |
+| [1. Decoy host](#1-decoy-host)                                         | A separate domain/IP that exists only to catch agents    | None                       |
+| [2. In front of your app](#2-in-front-of-your-app)                     | You want trap paths on your real site, with no proxy     | None                       |
+| [3. Behind your existing proxy](#3-behind-your-existing-reverse-proxy) | You already run nginx, Caddy, Traefik or a load balancer | The proxy you already have |
+
+The container speaks plain HTTP. For HTTPS, terminate TLS in front of it (CDN, cloud load
+balancer, or your proxy), like any other container.
+
+## 1. Decoy host
+
+```bash
+docker run -d -p 8080:8080 -v agent-trap-data:/data agenttrap/agent-trap
+```
+
+Point a DNS name at it, for example `admin-old.example.com` or `staging-api.example.com`. Every
+trap path is live and everything else returns 404. No legitimate user has a reason to be there,
+so every session is signal.
+
+## 2. In front of your app
+
+```bash
+docker run -d -p 80:8080 -v agent-trap-data:/data \
+  -e AGENT_TRAP_UPSTREAM=http://your-app:3000 agenttrap/agent-trap
+```
+
+agent-trap answers trap paths and streams every other request to your app unchanged. It also
+spots trap-issued credentials that get used against your real routes. Limitations: no WebSocket
+upgrades and no HTTP/2 towards the app. If you need those, use setup 3.
+
+## 3. Behind your existing reverse proxy
+
+Your proxy sends only trap paths to agent-trap (port 8080) and everything else to your app as
+before. Paste one generated snippet:
+
+| File                              | Use it with                                                                    |
+| --------------------------------- | ------------------------------------------------------------------------------ |
+| `nginx/agent-trap.locations.conf` | `include` it in your `server {}` (complete example: `nginx/example-site.conf`) |
+| `caddy/agent-trap.caddy`          | `import` it in your site block                                                 |
+| `traefik/agent-trap.yml`          | Traefik v3 file provider                                                       |
+
+The snippets are generated from the config, so the proxy and the engine always agree on what
+counts as a trap path. **If you change `persona` or `paths`, regenerate them:**
+
+```bash
+docker run --rm -v "$PWD/agent-trap.config.yaml:/app/agent-trap.config.yaml:ro" \
+  agenttrap/agent-trap /app/agent-trap.mjs snippet nginx > agent-trap.locations.conf
+# or: snippet caddy | snippet traefik   (--upstream http://host:8080 to change the target)
+```
+
+`compose/` is a runnable demo of this setup: a stand-in app behind Caddy (port 8080), plus nginx
+on port 8081 with `--profile nginx`.
+
+## Configuration
+
+Mount `agent-trap.config.yaml` at `/app/agent-trap.config.yaml` (sample:
+`compose/agent-trap.config.yaml`) or use environment variables such as `AGENT_TRAP_PERSONA`,
+`AGENT_TRAP_UPSTREAM`, `AGENT_TRAP_SECRET` and `AGENT_TRAP_ADMIN_TOKEN`. Zero config works.
+
+## Ports
+
+- **8080**: trap traffic.
+- **9090**: admin API (`/healthz`, `/metrics`, `/api/sessions`, `/canary/check`). Keep it private
+  and set `AGENT_TRAP_ADMIN_TOKEN`.
+
+## Client IPs
+
+agent-trap only trusts `X-Forwarded-For` / `X-Real-IP` / `X-TLS-*` headers when the direct peer is
+in `server.trustProxy`. The default is loopback plus private ranges, which covers proxies on the
+same host or container network. If your proxy reaches agent-trap over a public address, add that
+address explicitly.
+
+## robots.txt
+
+In setups 2 and 3 your app still serves `/robots.txt`. Merge the trap's Disallow lines into it
+(`agent-trap robots`, or `GET :9090/robots.txt-lines`). Well-behaved crawlers then stay out, and
+anything that hits a trap path has ignored them. In setup 1, set `AGENT_TRAP_SERVE_ROBOTS=true`.
+
+## Data
+
+The SQLite database and the generated secret live in `/data` (mount a volume). Sessions and
+canaries older than `server.storage.retentionDays` (default 30) are pruned. Look up a leaked
+token:
+
+```bash
+docker exec <container> /nodejs/bin/node /app/agent-trap.mjs canary check 'AKIA...'
+curl -H "Authorization: Bearer $TOKEN" "localhost:9090/canary/check?token=AKIA..."
+```
+
+## Alerts
+
+Set any of these on the container (or in `server.sinks` in the config file):
+
+```bash
+AGENT_TRAP_SLACK_WEBHOOK_URL=https://hooks.slack.com/services/...
+AGENT_TRAP_TEAMS_WEBHOOK_URL=https://...logic.azure.com/...      # Teams "Workflows" webhook
+AGENT_TRAP_DISCORD_WEBHOOK_URL=https://discord.com/api/webhooks/...
+AGENT_TRAP_WEBHOOK_URL=https://siem.example.com/in  AGENT_TRAP_WEBHOOK_SECRET=...
+OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318
+AGENT_TRAP_SYSLOG_URL=udp://syslog.internal:514
+AGENT_TRAP_EVENTS_FILE=/data/events.jsonl
+AGENT_TRAP_DASHBOARD_URL=https://agent-trap-admin.internal    # adds links to chat alerts
+```
+
+Alert rules are `first-touch`, `high-score`, `canary-reuse` and `injection-capture`. Chat channels
+skip `first-touch` by default. Details: [`packages/sinks`](../packages/sinks/README.md).
+
+## Dashboard
+
+Open `http://<host>:9090/`. Log in with any user name and the admin token as the password. It is
+read-only: sessions ranked by score, the reasons behind each score, the request timeline,
+captured submissions, issued canaries, and a box to trace any pasted token.
+
+## Kubernetes (Helm)
+
+```bash
+helm install agent-trap deploy/helm/agent-trap \
+  --set-string secret.values.AGENT_TRAP_SLACK_WEBHOOK_URL=https://hooks.slack.com/services/...
+```
+
+The chart runs one replica (SQLite, `Recreate` strategy) as non-root with a read-only root
+filesystem. It generates the secret and admin token once and keeps them across upgrades. It
+exposes the trap and admin ports as separate Services. Options include an Ingress for decoy-host
+mode (`ingress.enabled`) and a Prometheus `ServiceMonitor` (`serviceMonitor.enabled`).
+`helm status` prints how to reach the dashboard.

@@ -1,0 +1,48 @@
+export { AgentTrap, createAgentTrap, consoleJsonSink } from './engine.js';
+export type { AgentTrapDeps, CanaryLookupResult } from './engine.js';
+export {
+  configSchema,
+  parseConfig,
+  applyEnvOverrides,
+  PERSONAS,
+  INJECTION_KINDS,
+  MAX_DELAY_MS,
+} from './config.js';
+export type {
+  AgentTrapConfig,
+  AgentTrapConfigInput,
+  PersonaName,
+  InjectionKind,
+} from './config.js';
+export {
+  CANARY_KINDS,
+  CREDENTIAL_KINDS,
+  deriveTag,
+  encodeCore,
+  decodeCore,
+  scanForCores,
+  formatCanary,
+} from './canary.js';
+export type { CanaryKind, DecodedCore } from './canary.js';
+export { Allowlist, ipInCidr, parseIp, VERIFIED_BOTS } from './allowlist.js';
+export type { DnsResolver, AllowDecision } from './allowlist.js';
+export {
+  PathMatcher,
+  compilePattern,
+  combinedRegexSource,
+  patternsOverlap,
+  findCollisions,
+  assertNoCollisions,
+  RouteCollisionError,
+} from './routes.js';
+export type { RouteCollision } from './routes.js';
+export { scoreSession, timingRhythm, median, coefficientOfVariation } from './scoring.js';
+export type { Rhythm } from './scoring.js';
+export { MemoryStorage, summarize } from './storage.js';
+export type { TrapStorage } from './storage.js';
+export { PERSONA_DEFS, COMMON_ENTRY_PATHS } from './personas/index.js';
+export type { Persona } from './personas/index.js';
+export { routePage, robotsLines } from './maze.js';
+export { Rng, hash32, hash128, hashHex, pageRng } from './prng.js';
+export type * from './types.js';
+export type { PageContext, PageResult } from './pages/context.js';
