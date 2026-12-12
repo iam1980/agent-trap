@@ -24,8 +24,7 @@ That's a complete install: a **decoy host**. Point a hostname such as `admin-old
 port 8080 and every visitor is a suspect. To protect an existing site instead, pick the matching
 option [below](#which-install-is-right-for-you).
 
-> Work in progress. The npm packages (Express, Next.js, Workers, `npx agent-trap`) are not
-> published yet; the Docker image is.
+> Work in progress: expect rough edges. The Docker image and the npm packages are published.
 
 ---
 
