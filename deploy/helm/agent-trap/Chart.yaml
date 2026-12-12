@@ -6,4 +6,4 @@ version: 0.1.0
 appVersion: '0.1.0'
 keywords: [honeypot, deception, security, ai-agents, canary]
 sources:
-  - https://github.com/agent-trap/agent-trap
+  - https://github.com/iam1980/agent-trap
