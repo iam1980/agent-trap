@@ -46,7 +46,25 @@
     "ai-agent",
     "security",
     "canary",
-    "tarpit"
+    "tarpit",
+    "ai-agents",
+    "ai-security",
+    "llm-security",
+    "canary-token",
+    "canary-tokens",
+    "ai-agent-detection",
+    "bot-detection",
+    "threat-detection",
+    "pentest",
+    "artex",
+    "antifox",
+    "pentagi",
+    "pentestgpt",
+    "cybersecurity",
+    "web-security",
+    "engine",
+    "fingerprinting",
+    "scoring"
   ],
   "publishConfig": {
     "access": "public"

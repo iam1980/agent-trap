@@ -1,7 +1,7 @@
 {
   "name": "agent-trap",
   "version": "0.1.2",
-  "description": "Standalone agent-trap server and CLI: run behind nginx/Caddy/Traefik or in front of your app.",
+  "description": "Honeypot for AI agents (ARTEX, AntiFox, PentAGI\u2026): CLI and standalone server. Fake admin maze, per-visitor canary credentials, explainable AI-agent scoring, dashboard.",
   "license": "Apache-2.0",
   "author": "agent-trap contributors",
   "repository": {
@@ -55,5 +55,30 @@
   },
   "publishConfig": {
     "access": "public"
-  }
+  },
+  "keywords": [
+    "honeypot",
+    "ai-agent",
+    "ai-agents",
+    "ai-security",
+    "llm-security",
+    "deception",
+    "canary-token",
+    "canary-tokens",
+    "ai-agent-detection",
+    "bot-detection",
+    "threat-detection",
+    "tarpit",
+    "pentest",
+    "artex",
+    "antifox",
+    "pentagi",
+    "pentestgpt",
+    "cybersecurity",
+    "web-security",
+    "cli",
+    "docker",
+    "server",
+    "dashboard"
+  ]
 }

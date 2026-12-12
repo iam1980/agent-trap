@@ -1,9 +1,11 @@
-# agent-trap
+# agent-trap: honeypot for AI agents
 
 **agent-trap catches the AI agents probing your site and makes them waste their time.** It answers
 the paths attackers look for (`/.env`, `/.git`, `/wp-login.php`, `/admin`…) with an endless fake
 admin maze full of fake credentials. Then it shows you who took the bait and how sure it is that
-they're an AI agent.
+they're an AI agent. It works against autonomous AI pentesting agents such as **ARTEX**,
+**AntiFox**, **PentAGI**, **PentestGPT** and **Strix**. It also works against general-purpose
+agents (Claude Code, Codex, browser-use) when someone points one at your site.
 
 **Run it (one command, no config):**
 
@@ -95,6 +97,23 @@ in `.agent-trap/`. Check the install with `npx agent-trap simulate http://localh
 
 ---
 
+## Catch AI pentesting agents: ARTEX, AntiFox, PentAGI and others
+
+Autonomous AI agents now run reconnaissance and exploitation end to end. They read pages, follow
+leads, try leaked credentials and chain steps together. agent-trap is built around that
+behaviour, so it doesn't need a signature for each tool.
+
+| Agent                                                                        | What it is                                                                                                                                                                                                                                                                                                                              | What agent-trap does against it                                                                                                                                                               |
+| ---------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **ARTEX**                                                                    | Open-source, self-hosted autonomous AI agent platform used for offensive testing                                                                                                                                                                                                                                                        | Its agents read and follow page content: text-only links, decoded hints and multi-step "progress" flag it and keep it busy. Tested against real ARTEX runs.                                   |
+| **AntiFox**                                                                  | A fork of ARTEX, [reported in Nov 2026](https://www.bleepingcomputer.com/news/security/hackers-use-antifox-ai-agents-in-aws-credential-theft-attacks/) harvesting AWS credentials from web services ([CSA research note](https://labs.cloudsecurityalliance.org/research/csa-research-note-antifox-agentic-cloud-intrusions-20261112/)) | Every visitor gets its own fake AWS keys, database passwords and API tokens in `.env`, git history and config dumps. Any reuse raises an alert and points back to the session that took them. |
+| **PentAGI, PentestGPT, Strix, CAI, HexStrike AI, Shannon, XBOW**             | Autonomous AI penetration-testing frameworks                                                                                                                                                                                                                                                                                            | The same behavioural detection: the maze is built to look like progress to an agent planning its next step.                                                                                   |
+| **Claude Code, OpenAI Codex / ChatGPT agent, browser-use, OpenHands, Manus** | General-purpose agents that can be pointed at any site                                                                                                                                                                                                                                                                                  | Browser-driving agents also trip the JavaScript beacon, and HTTP-only agents are recognised by how they read and act on content.                                                              |
+
+The names are trademarks of their respective owners; agent-trap is not affiliated with any of
+them. Detection is behavioural and some agents will be more careful than others. Run
+`simulate` to see the signals for yourself.
+
 ## What you get
 
 - **Detection that doesn't rely on the attacker cooperating:**
@@ -135,6 +154,51 @@ flowchart LR
   S --> D[Dashboard]
   S --> AL[Slack / Teams / SIEM]
 ```
+
+## FAQ
+
+### How do I detect ARTEX or AntiFox on my website?
+
+Run agent-trap in front of your site, or as a decoy hostname. These agents probe for leaked
+secrets, admin panels and API docs, then read and act on what they find. agent-trap answers those
+probes with a fake maze and scores every visitor on what it does there: it follows links that
+appear only as plain text, decodes hints, reuses the fake keys it found, and works through
+multi-step logins. Sessions scoring 70+ are flagged as a "likely AI agent", with the reasons
+listed, and can alert Slack, Teams or your SIEM.
+
+### How do I stop AntiFox-style agents from stealing AWS credentials?
+
+First, real secrets should never be reachable over the web. On top of that, agent-trap makes the
+secrets agents find worthless and traceable. Every visitor receives unique fake AWS keys, database
+passwords and API tokens. When one is used again, whether against the trap, your real API or
+anywhere you check with `agent-trap canary check`, you get an alert naming the session it was
+issued to, even if the attacker has changed IP since.
+
+### What is an AI agent honeypot?
+
+A honeypot designed for LLM-driven attackers rather than for classic scanners. Instead of an open
+port or a fake SSH shell, it serves web content that an agent reads and reasons about: fake admin
+panels, credentials, logs and API specs. It records the behaviour that only a model reading
+content would show.
+
+### How is agent-trap different from Nepenthes, iocaine or Cloudflare AI Labyrinth?
+
+Those are crawler tarpits: they feed endless pages to AI training crawlers. Beelzebub, the
+Palisade LLM Agent Honeypot and HoneyMCP are protocol-level honeypots (SSH, MCP). agent-trap fills
+the gap between them: a web-layer trap with fake admin and login flows aimed at agentic attackers,
+with per-visitor canary credentials and attribution. You deploy it as middleware, a container or
+a Cloudflare Worker.
+
+### Will it affect real users or search engines?
+
+No. Trap paths are never linked in visible pages, every trap response is `noindex`, Googlebot and
+Bingbot are verified and let through, and your app's real routes are never trapped. On any error
+it steps aside.
+
+### Does it need an LLM or an API key?
+
+No. Everything is generated from templates and a seeded random generator, so serving a page costs
+about as much as serving a static file. The agents pay the token bill, you don't.
 
 ## Packages
 

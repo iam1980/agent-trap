@@ -45,5 +45,33 @@
   },
   "publishConfig": {
     "access": "public"
-  }
+  },
+  "keywords": [
+    "honeypot",
+    "ai-agent",
+    "ai-agents",
+    "ai-security",
+    "llm-security",
+    "deception",
+    "canary-token",
+    "canary-tokens",
+    "ai-agent-detection",
+    "bot-detection",
+    "threat-detection",
+    "tarpit",
+    "pentest",
+    "artex",
+    "antifox",
+    "pentagi",
+    "pentestgpt",
+    "cybersecurity",
+    "web-security",
+    "cloudflare",
+    "cloudflare-workers",
+    "workers",
+    "d1",
+    "deno",
+    "bun",
+    "edge"
+  ]
 }
