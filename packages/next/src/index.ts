@@ -13,12 +13,12 @@ import { sinksFromEnv } from '@agent-trap/sinks';
 import {
   SHARED_SITE_EXCLUDES,
   SHARED_SITE_MOUNTS,
+  bootstrap,
   consoleJsonSink,
-  createAgentTrap,
+  type BootstrapOptions,
   sharedSiteProfile,
   type AgentTrap,
   type AgentTrapConfigInput,
-  type AgentTrapDeps,
   type RequestMeta,
 } from '@agent-trap/core';
 
@@ -38,7 +38,7 @@ export type { RedisRestOptions } from './redis.js';
 export const NEXT_SAFE_MOUNTS = SHARED_SITE_MOUNTS;
 export const NEXT_SAFE_EXCLUDES = SHARED_SITE_EXCLUDES;
 
-export interface AgentTrapNextOptions extends AgentTrapDeps {
+export interface AgentTrapNextOptions extends Omit<BootstrapOptions, 'env'> {
   /** Use the conservative path set described above (default true). */
   safeDefaults?: boolean;
   /**
@@ -50,11 +50,15 @@ export interface AgentTrapNextOptions extends AgentTrapDeps {
   /** Return true to skip the trap entirely for a request. */
   skip?: (request: Request) => boolean;
   onError?: (err: unknown) => void;
+  /** Where startup lines go (dashboard URL, data dir). Default console.log; false = silent. */
+  log?: ((msg: string) => void) | false;
 }
 
 export type NextLikeHandler = (request: Request, event?: unknown) => unknown;
 export type AgentTrapProxy = ((request: Request) => Promise<Response | undefined>) & {
   trap: AgentTrap;
+  /** Where the dashboard is served (when enabled). */
+  dashboardPath?: string;
 };
 
 export const withSafeDefaults = sharedSiteProfile;
@@ -69,19 +73,33 @@ export function agentTrapProxy(
   config: AgentTrapConfigInput = {},
   options: AgentTrapNextOptions = {},
 ): AgentTrapProxy {
-  const { safeDefaults = true, getClientIp = defaultClientIp, skip, onError, ...deps } = options;
+  const {
+    safeDefaults = true,
+    getClientIp = defaultClientIp,
+    skip,
+    onError,
+    log,
+    ...rest
+  } = options;
   // Read through globalThis: works in Node and Edge runtimes without Node typings.
   const env =
     (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env ?? {};
-  const trap = createAgentTrap(safeDefaults ? withSafeDefaults(config) : config, {
-    ...deps,
-    sinks: deps.sinks ?? [consoleJsonSink(), ...sinksFromEnv(env)],
+  // Zero config: on a Node server (`next start`) secret, admin token and sessions persist in
+  // ./.agent-trap; on Edge/serverless (no writable disk) it falls back to memory.
+  const boot = bootstrap(safeDefaults ? withSafeDefaults(config) : config, {
+    ...rest,
+    env,
+    sinks: rest.sinks ?? [consoleJsonSink(), ...sinksFromEnv(env)],
   });
+  const { trap } = boot;
+  if (log !== false) for (const line of boot.banner) (log ?? console.log)(line);
   const report = onError ?? ((e: unknown) => console.error('agent-trap:', e));
 
   const handler = async (request: Request): Promise<Response | undefined> => {
     if (skip?.(request)) return undefined;
     try {
+      if (boot.admin && boot.isDashboardPath(new URL(request.url).pathname))
+        return await boot.admin(request);
       // The default IP comes from X-Forwarded-For: spoofable unless a platform sets it.
       const meta: RequestMeta = {
         ip: getClientIp(request),
@@ -94,7 +112,10 @@ export function agentTrapProxy(
       return undefined;
     }
   };
-  return Object.assign(handler, { trap });
+  return Object.assign(handler, {
+    trap,
+    ...(boot.dashboardPath ? { dashboardPath: boot.dashboardPath } : {}),
+  });
 }
 
 /** Compose with an existing middleware/proxy function: the trap answers first. */

@@ -1,5 +1,5 @@
 /** Prometheus metrics fed by trap events. */
-import type { EventSink, TrapEvent } from '@agent-trap/core';
+import type { EventSink, TrapEvent } from '../types.js';
 
 const MAX_LABEL_VALUES = 200;
 

@@ -24,7 +24,7 @@ export default tseslint.config(
     },
   },
   {
-    files: ['packages/server/src/dashboard/app.js'],
+    files: ['packages/core/src/admin/dashboard/app.js'],
     languageOptions: {
       sourceType: 'script',
       globals: {

@@ -4,14 +4,14 @@ agent-trap for Next.js. Works as `proxy.ts` (Next 16+, Node runtime) or `middlew
 runtime). Both are tested end-to-end against a real `next build`.
 
 ```bash
-npm install @agent-trap/next
+npx agent-trap init          # installs this package and creates proxy.ts
 ```
 
 ```ts
 // proxy.ts
 import { agentTrapProxy } from '@agent-trap/next';
 
-export const proxy = agentTrapProxy({ secret: process.env.AGENT_TRAP_SECRET });
+export const proxy = agentTrapProxy();
 export const config = { matcher: ['/((?!_next/static|_next/image|favicon.ico).*)'] };
 ```
 
@@ -25,15 +25,19 @@ paths (`/.env`, `/.git`, `/wp-login.php`, `/actuator`, `/api/openapi.json`, …)
 `{ safeDefaults: false }` as the second argument to use the full path set, and list your routes
 in `appRoutes` to fail fast on overlaps.
 
-**Storage.** In-memory sessions survive only inside one server process. That is fine for
-`next start`, but on Vercel/serverless each instance has its own memory. Use Redis over REST
-(Upstash-compatible) there:
+**Storage and dashboard.** On a Node server (`next start`), the secret, admin token and
+sessions persist in `.agent-trap/`. The dashboard is served at an unguessable path printed on
+first start. On Vercel/serverless/Edge there is no disk:
+
+- set `AGENT_TRAP_SECRET`, so canaries verify across instances;
+- set `AGENT_TRAP_ADMIN_TOKEN` to enable the dashboard;
+- use Redis over REST for sessions:
 
 ```ts
 import { agentTrapProxy, RedisRestStorage } from '@agent-trap/next';
 
 export const proxy = agentTrapProxy(
-  { secret: process.env.AGENT_TRAP_SECRET },
+  {},
   {
     storage: new RedisRestStorage({
       url: process.env.UPSTASH_REDIS_REST_URL!,

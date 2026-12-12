@@ -129,7 +129,12 @@ describe('RedisRestStorage', () => {
     const make = () =>
       agentTrapProxy(
         { secret: 'redis-e2e-secret-0123', delay: { minMs: 0, maxMs: 0 } },
-        { sinks: [], storage: new RedisRestStorage({ url, token: 'tok', prefix: 't2:' }) },
+        {
+          dataDir: false,
+          log: false,
+          sinks: [],
+          storage: new RedisRestStorage({ url, token: 'tok', prefix: 't2:' }),
+        },
       );
     const a = make();
     const b = make(); // a different instance, as on Vercel

@@ -1,7 +1,9 @@
 #!/usr/bin/env node
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
-import { MemoryStorage, createAgentTrap } from '@agent-trap/core';
+import { MemoryStorage, createAgentTrap, hmacHex } from '@agent-trap/core';
+import { init } from './init.js';
+import { simulate } from './simulate.js';
 import { loadConfig } from './config.js';
 import { openStorage, resolveSecret, startServer } from './server.js';
 import { resolvePaths } from './paths.js';
@@ -10,6 +12,9 @@ import { SHARED_NOTE, snippet, type SnippetKind } from './snippets.js';
 const HELP = `agent-trap — deception kit for AI-agent attackers
 
 Usage:
+  agent-trap init                         set up agent-trap in this project (Next.js, Express or Docker)
+  agent-trap simulate [url]               run a scripted fake AI agent against an install and show its score
+                                          (default url http://localhost:8080; --admin-url / --token to read the score)
   agent-trap [serve]                      start the trap server (default)
   agent-trap snippet <nginx|caddy|traefik> [--app-url URL] [--upstream URL]
                                           print a reverse-proxy snippet for the trap paths
@@ -26,6 +31,27 @@ Options:
   -h, --help
 `;
 
+/**
+ * Local convenience: find admin credentials for an install on this machine
+ * (container data dir, or an Express/Next app's .agent-trap/).
+ */
+function findLocalAdmin(url: string): { adminUrl?: string; token?: string } {
+  const read = (p: string) => (existsSync(p) ? readFileSync(p, 'utf8').trim() : undefined);
+  const u = new URL(url);
+  if (!/^(localhost|127\.0\.0\.1|\[::1\])$/.test(u.hostname)) return {};
+  const appToken = read('.agent-trap/admin-token');
+  const appSecret = read('.agent-trap/secret');
+  if (appToken && appSecret)
+    return {
+      adminUrl: `${u.origin}/_agent-trap-${hmacHex(appSecret, 'derived|dashboard').slice(0, 12)}`,
+      token: appToken,
+    };
+  const token =
+    process.env.AGENT_TRAP_ADMIN_TOKEN ??
+    read(`${process.env.AGENT_TRAP_DATA_DIR ?? 'data'}/admin-token`);
+  return token ? { adminUrl: `${u.protocol}//${u.hostname}:9090`, token } : {};
+}
+
 async function main(argv: string[]): Promise<number> {
   const { values, positionals } = parseArgs({
     args: argv,
@@ -34,6 +60,10 @@ async function main(argv: string[]): Promise<number> {
       config: { type: 'string', short: 'c' },
       upstream: { type: 'string' },
       'app-url': { type: 'string' },
+      'admin-url': { type: 'string' },
+      token: { type: 'string' },
+      yes: { type: 'boolean', short: 'y' },
+      'no-install': { type: 'boolean' },
       'min-score': { type: 'string' },
       limit: { type: 'string' },
       help: { type: 'boolean', short: 'h' },
@@ -44,6 +74,20 @@ async function main(argv: string[]): Promise<number> {
     return 0;
   }
   const [cmd = 'serve', ...rest] = positionals;
+  // These two do not need (or want) a trap config.
+  if (cmd === 'init') {
+    await init({ cwd: process.cwd(), yes: !!values.yes, install: !values['no-install'] });
+    return 0;
+  }
+  if (cmd === 'simulate') {
+    const url = rest[0] ?? 'http://localhost:8080';
+    const admin =
+      values['admin-url'] && values.token
+        ? { adminUrl: values['admin-url'], token: values.token }
+        : findLocalAdmin(url);
+    const r = await simulate({ url, ...admin });
+    return r.trapFound ? 0 : 1;
+  }
   const cfg = loadConfig(values.config ? { file: values.config } : {});
   const quiet = () => undefined;
 

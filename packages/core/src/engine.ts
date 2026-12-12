@@ -205,6 +205,11 @@ export class AgentTrap {
     return this.isTrapPath(new URL(request.url).pathname) ? request.clone() : request;
   }
 
+  /** A stable, secret-derived value (e.g. the dashboard path): unguessable without the secret. */
+  secretDerived(label: string): string {
+    return hmacHex(this.secret, `derived|${label}`);
+  }
+
   /** Check trap paths against extra app routes (e.g. discovered at runtime). */
   checkRoutes(appRoutes: readonly string[]): RouteCollision[] {
     return findCollisions(this.trapPatterns, appRoutes);

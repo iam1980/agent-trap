@@ -11,8 +11,9 @@
  */
 import { sinksFromEnv } from '@agent-trap/sinks';
 import {
-  applyEnvOverrides,
+  bootstrap,
   consoleJsonSink,
+  type Bootstrapped,
   createAgentTrap,
   type AgentTrap,
   type AgentTrapConfigInput,
@@ -99,22 +100,24 @@ export interface AgentTrapWorker<Env> {
 export function agentTrapWorker<Env = Record<string, unknown>>(
   options: AgentTrapWorkerOptions<Env> = {},
 ): AgentTrapWorker<Env> {
-  let trap: AgentTrap | undefined;
-  const getTrap = (env: Env): AgentTrap => {
-    if (trap) return trap;
+  let boot: Bootstrapped | undefined;
+  const getBoot = (env: Env): Bootstrapped => {
+    if (boot) return boot;
     const base =
       typeof options.config === 'function' ? options.config(env) : (options.config ?? {});
-    const cfg = applyEnvOverrides(base as Record<string, unknown>, stringEnv(env));
-    trap = createAgentTrap(cfg, {
+    boot = bootstrap(base, {
       ...(options.deps ?? {}),
+      dataDir: false, // no disk on Workers: use D1/KV via `storage`
+      env: stringEnv(env), // AGENT_TRAP_* (secret, persona, AGENT_TRAP_ADMIN_TOKEN enables the dashboard)
       ...(options.storage ? { storage: options.storage(env) } : {}),
       // Default sinks: Workers logs plus any configured by env (AGENT_TRAP_*_WEBHOOK_URL, OTEL_*).
       sinks: options.sinks
         ? options.sinks(env)
         : [consoleJsonSink(), ...sinksFromEnv({ ...stringEnv(env, 'OTEL_'), ...stringEnv(env) })],
     });
-    return trap;
+    return boot;
   };
+  const getTrap = (env: Env): AgentTrap => getBoot(env).trap;
   const fallback = options.fallback ?? ((request: Request) => fetch(request));
   const clientInfo = options.getClientInfo ?? cloudflareClientInfo;
 
@@ -133,8 +136,10 @@ export function agentTrapWorker<Env = Record<string, unknown>>(
         const meta = clientInfo(request, env);
         // Alert deliveries continue after the response instead of delaying it.
         if (ctx) meta.waitUntil = (p) => ctx.waitUntil(p);
-        const trap = getTrap(env);
-        out = await trap.handle(trap.requestForTrap(request), meta);
+        const b = getBoot(env);
+        if (b.admin && b.isDashboardPath(new URL(request.url).pathname))
+          return await b.admin(request);
+        out = await b.trap.handle(b.trap.requestForTrap(request), meta);
       } catch (e) {
         console.error('agent-trap:', e); // fail open: never break the site
       }

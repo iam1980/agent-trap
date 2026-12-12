@@ -3,22 +3,26 @@
 agent-trap middleware for Express 4/5 and Connect.
 
 ```bash
-npm install @agent-trap/express
+npx agent-trap init          # installs this package and adds the line below
 ```
 
 ```ts
-import express from 'express';
 import { agentTrap } from '@agent-trap/express';
-
-const app = express();
-app.set('trust proxy', 'loopback'); // if behind a proxy: req.ip is used as the client IP
-app.use(agentTrap({ secret: process.env.AGENT_TRAP_SECRET, persona: 'wordpress' }));
+app.use(agentTrap()); // right after `const app = express()`
 ```
 
-Mount it early. Trap paths are answered by the trap and everything else falls through. Before
-answering, the middleware checks your app's router: if one of your routes matches the path
-(including routes in mounted routers), your app gets the request. Catch-all SPA routes are
-ignored for this check. `agentTrap(...).trap` exposes the engine, e.g. `trap.lookup(token)`.
+No configuration is needed:
 
-Storage defaults to in-memory. Pass `{ storage }` (any `TrapStorage`) as the second argument to
-persist sessions.
+- **Real routes are never shadowed.** Mount it first. Before answering a trap path, the middleware
+  asks your app's router whether one of your routes matches (including mounted routers and
+  `app.use('/graphql', …)` handlers), and steps aside if one does.
+- **State persists.** The secret, admin token and sessions are kept in `.agent-trap/` (SQLite,
+  owner-only, git-ignored), so canary tokens keep verifying across restarts. Pass
+  `{ dataDir: false }` for memory only.
+- **Dashboard.** It is served by your app at an unguessable path printed on first start, together
+  with its password. Pass `{ dashboard: false }` to turn it off.
+- **Alerts.** Set `AGENT_TRAP_SLACK_WEBHOOK_URL` (or Teams, Discord, webhook, OTLP) in the
+  environment.
+
+The client IP comes from `req.ip`, so Express's `trust proxy` setting decides it. Any
+`AGENT_TRAP_*` env var overrides the config, e.g. `AGENT_TRAP_PERSONA=wordpress`.

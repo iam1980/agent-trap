@@ -4,6 +4,7 @@ import type { AddressInfo } from 'node:net';
 import { join, resolve } from 'node:path';
 import { Readable } from 'node:stream';
 import {
+  Metrics,
   loadPersistedState,
   MemoryStorage,
   type PersistedState,
@@ -17,7 +18,6 @@ import {
 import { nodeSinkFromSpec } from '@agent-trap/sinks/node';
 import { adminHandler } from './admin.js';
 import type { LoadedConfig } from './config.js';
-import { Metrics } from './metrics.js';
 import { isTrusted, resolveClient, stripMappedPrefix, toFetchHeaders } from './net.js';
 import { resolvePaths } from './paths.js';
 import { proxyRequest } from './proxy.js';

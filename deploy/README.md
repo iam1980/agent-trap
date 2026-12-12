@@ -15,7 +15,7 @@ balancer, or your proxy), like any other container.
 ## 1. Decoy host
 
 ```bash
-docker run -d -p 8080:8080 -v agent-trap-data:/data agenttrap/agent-trap
+docker run -d -p 8080:8080 -v agent-trap-data:/data ghcr.io/iam1980/agent-trap
 ```
 
 Point a DNS name at it, for example `admin-old.example.com` or `staging-api.example.com`. Every
@@ -26,7 +26,7 @@ so every session is signal.
 
 ```bash
 docker run -d -p 80:8080 -v agent-trap-data:/data \
-  -e AGENT_TRAP_UPSTREAM=http://your-app:3000 agenttrap/agent-trap
+  -e AGENT_TRAP_UPSTREAM=http://your-app:3000 ghcr.io/iam1980/agent-trap
 ```
 
 agent-trap answers trap paths and streams every other request to your app unchanged. It also
@@ -49,7 +49,7 @@ counts as a trap path. **If you change `persona` or `paths`, regenerate them:**
 
 ```bash
 docker run --rm -v "$PWD/agent-trap.config.yaml:/app/agent-trap.config.yaml:ro" \
-  agenttrap/agent-trap /app/agent-trap.mjs snippet nginx > agent-trap.locations.conf
+  ghcr.io/iam1980/agent-trap /app/agent-trap.mjs snippet nginx > agent-trap.locations.conf
 # or: snippet caddy | snippet traefik   (--upstream http://host:8080 to change the target)
 ```
 

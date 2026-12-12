@@ -7,7 +7,8 @@
     "paths": {
       "@agent-trap/core": ["../core/src/index.ts"],
       "@agent-trap/sinks": ["../sinks/src/index.ts"],
-      "@agent-trap/sinks/node": ["../sinks/src/node.ts"]
+      "@agent-trap/sinks/node": ["../sinks/src/node.ts"],
+      "@agent-trap/express": ["../express/src/index.ts"]
     }
   },
   "include": ["src", "test"]

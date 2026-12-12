@@ -89,7 +89,8 @@ describe('dashboard', () => {
     expect(authorized(`Basic ${Buffer.from('u:t0k').toString('base64')}`, 't0k')).toBe(true);
     expect(authorized(`Basic ${Buffer.from('t0k').toString('base64')}`, 't0k')).toBe(false);
     expect(authorized('Token t0k', 't0k')).toBe(false);
-    expect(authorized(undefined, undefined)).toBe(true);
+    expect(authorized(undefined, undefined)).toBe(false); // no token: closed by default
+    expect(authorized(undefined, undefined, true)).toBe(true); // only when explicitly anonymous
   });
 });
 

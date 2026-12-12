@@ -151,3 +151,29 @@ describe('Worker alerts and maintenance (in workerd)', () => {
     }
   });
 });
+
+describe('Worker dashboard (in workerd)', () => {
+  it('is off by default and served under the secret-derived path once AGENT_TRAP_ADMIN_TOKEN is set', async () => {
+    const { hmacHex } = await import('@agent-trap/core');
+    const path = `/_agent-trap-${hmacHex('worker-test-secret-0123', 'derived|dashboard').slice(0, 12)}`;
+    const off = await startWorker();
+    try {
+      expect(await (await off.dispatchFetch(`https://site.test${path}/`)).text()).toContain(
+        'origin',
+      ); // falls through
+    } finally {
+      await off.dispose();
+    }
+    const token = 'worker-dashboard-token-01';
+    const on = await startWorker({ AGENT_TRAP_ADMIN_TOKEN: token });
+    try {
+      expect((await on.dispatchFetch(`https://site.test${path}/`)).status).toBe(401);
+      const page = await on.dispatchFetch(`https://site.test${path}/`, {
+        headers: { authorization: `Basic ${btoa(`x:${token}`)}` },
+      });
+      expect(await page.text()).toContain('dashboard.js');
+    } finally {
+      await on.dispose();
+    }
+  });
+});

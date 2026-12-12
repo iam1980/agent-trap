@@ -1,5 +1,5 @@
 {
-  "name": "@agent-trap/server",
+  "name": "agent-trap",
   "version": "0.1.0",
   "description": "Standalone agent-trap server and CLI: run behind nginx/Caddy/Traefik or in front of your app.",
   "license": "Apache-2.0",
@@ -22,21 +22,22 @@
     "node": ">=22.13"
   },
   "scripts": {
-    "build": "node scripts/embed-dashboard.mjs && tsc -p tsconfig.build.json",
-    "bundle": "node scripts/embed-dashboard.mjs && esbuild src/cli.ts --bundle --platform=node --format=esm --target=node22 --external:node:* --outfile=bundle/agent-trap.mjs --banner:js=\"import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);\"",
-    "typecheck": "node scripts/embed-dashboard.mjs && tsc -p tsconfig.json --noEmit",
-    "test": "node scripts/embed-dashboard.mjs && vitest run",
-    "snippets": "node dist/cli.js snippet nginx > ../../deploy/nginx/agent-trap.locations.conf && node dist/cli.js snippet caddy > ../../deploy/caddy/agent-trap.caddy && node dist/cli.js snippet traefik > ../../deploy/traefik/agent-trap.yml",
-    "embed": "node scripts/embed-dashboard.mjs"
+    "build": "tsc -p tsconfig.build.json",
+    "bundle": "node ../core/scripts/embed-dashboard.mjs && esbuild src/cli.ts --bundle --platform=node --format=esm --target=node22 --external:node:* --outfile=bundle/agent-trap.mjs --banner:js=\"import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);\"",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "snippets": "node dist/cli.js snippet nginx > ../../deploy/nginx/agent-trap.locations.conf && node dist/cli.js snippet caddy > ../../deploy/caddy/agent-trap.caddy && node dist/cli.js snippet traefik > ../../deploy/traefik/agent-trap.yml"
   },
   "dependencies": {
     "@agent-trap/core": "workspace:*",
+    "@agent-trap/sinks": "workspace:*",
     "yaml": "^2.5.0",
-    "zod": "^3.23.0",
-    "@agent-trap/sinks": "workspace:*"
+    "zod": "^3.23.0"
   },
   "devDependencies": {
+    "@agent-trap/express": "workspace:*",
+    "@types/express": "^5.0.6",
     "esbuild": "^0.24.0",
-    "happy-dom": "^20.0.0"
+    "express": "^5.0.0"
   }
 }

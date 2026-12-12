@@ -12,15 +12,15 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { TLSSocket } from 'node:tls';
 import { sinksFromEnv } from '@agent-trap/sinks';
 import {
+  bootstrap,
   consoleJsonSink,
-  createAgentTrap,
+  type BootstrapOptions,
   type AgentTrap,
   type AgentTrapConfigInput,
-  type AgentTrapDeps,
   type RequestMeta,
 } from '@agent-trap/core';
 
-export interface AgentTrapMiddlewareOptions extends AgentTrapDeps {
+export interface AgentTrapMiddlewareOptions extends Omit<BootstrapOptions, 'env'> {
   /** Client IP. Default: req.ip (honours Express "trust proxy"), else the socket peer. */
   getClientIp?: (req: IncomingMessage) => string;
   /**
@@ -30,17 +30,18 @@ export interface AgentTrapMiddlewareOptions extends AgentTrapDeps {
   respectAppRoutes?: boolean;
   /** Called when a trap error is swallowed (requests then fall through to the app). */
   onError?: (err: unknown) => void;
+  /** Where startup lines go (dashboard URL, data dir). Default console.log; false = silent. */
+  log?: ((msg: string) => void) | false;
 }
 
 type Next = (err?: unknown) => void;
 
-export type AgentTrapMiddleware = ((
-  req: IncomingMessage,
-  res: ServerResponse,
-  next: Next,
-) => void) & {
-  trap: AgentTrap;
-};
+export type AgentTrapMiddleware = {
+  /** Where the dashboard is served on this app (when enabled). */
+  dashboardPath?: string;
+} & ((req: IncomingMessage, res: ServerResponse, next: Next) => void) & {
+    trap: AgentTrap;
+  };
 
 const HOP_BY_HOP = new Set([
   'connection',
@@ -232,12 +233,15 @@ export function agentTrap(
   config: AgentTrapConfigInput = {},
   options: AgentTrapMiddlewareOptions = {},
 ): AgentTrapMiddleware {
-  const { getClientIp, respectAppRoutes = true, onError, ...deps } = options;
-  // Default sinks: JSON to stdout plus any configured by env (AGENT_TRAP_SLACK_WEBHOOK_URL, ...).
-  const trap = createAgentTrap(config, {
-    ...deps,
-    sinks: deps.sinks ?? [consoleJsonSink(), ...sinksFromEnv(process.env)],
+  const { getClientIp, respectAppRoutes = true, onError, log, ...rest } = options;
+  // Zero config: secret, admin token and sessions persist in ./.agent-trap; stdout + env sinks.
+  const boot = bootstrap(config, {
+    ...rest,
+    env: process.env,
+    sinks: rest.sinks ?? [consoleJsonSink(), ...sinksFromEnv(process.env)],
   });
+  const { trap } = boot;
+  if (log !== false) for (const line of boot.banner) (log ?? console.log)(line);
   const reportError = onError ?? ((e: unknown) => console.error('agent-trap:', e));
 
   const middleware = ((req: ExpressLikeRequest, res: ServerResponse, next: Next) => {
@@ -247,6 +251,16 @@ export function agentTrap(
       path = new URL(req.originalUrl ?? req.url ?? '/', 'http://x').pathname;
     } catch {
       return next(); // unparseable URL: leave it to the app
+    }
+    if (boot.admin && boot.isDashboardPath(path)) {
+      boot.admin(toFetchRequest(req, true)).then(
+        (out) => sendFetchResponse(res, out),
+        (err: unknown) => {
+          reportError(err);
+          if (!res.headersSent) next();
+        },
+      );
+      return;
     }
     const isTrap = trap.isTrapPath(path);
     const shadowed = isTrap && respectAppRoutes && appHandles(req.app, path);
@@ -274,6 +288,7 @@ export function agentTrap(
     );
   }) as AgentTrapMiddleware;
   middleware.trap = trap;
+  if (boot.dashboardPath) middleware.dashboardPath = boot.dashboardPath;
   return middleware;
 }
 

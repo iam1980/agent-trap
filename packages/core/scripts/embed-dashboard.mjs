@@ -1,8 +1,8 @@
-// Embeds src/dashboard/{index.html,app.js,style.css} into a TS module so both the
+// Embeds src/admin/dashboard/{index.html,app.js,style.css} into a TS module so both the
 // npm build and the single-file container bundle carry the dashboard.
 import { readFileSync, writeFileSync } from 'node:fs';
 
-const dir = new URL('../src/dashboard/', import.meta.url);
+const dir = new URL('../src/admin/dashboard/', import.meta.url);
 const assets = {
   'index.html': readFileSync(new URL('index.html', dir), 'utf8'),
   'dashboard.js': readFileSync(new URL('app.js', dir), 'utf8'),

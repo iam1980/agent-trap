@@ -122,12 +122,18 @@ importers:
         specifier: ^3.23.0
         version: 3.25.76
     devDependencies:
+      '@agent-trap/express':
+        specifier: workspace:*
+        version: link:../express
+      '@types/express':
+        specifier: ^5.0.6
+        version: 5.0.6
       esbuild:
         specifier: ^0.24.0
         version: 0.24.2
-      happy-dom:
-        specifier: ^20.0.0
-        version: 20.14.6
+      express:
+        specifier: ^5.0.0
+        version: 5.3.0
 
   packages/sinks:
     dependencies:

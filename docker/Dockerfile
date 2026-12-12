@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7
 # agent-trap standalone server.
-# Build from the repo root:  docker build -f docker/Dockerfile -t agenttrap/agent-trap .
+# Build from the repo root:  docker build -f docker/Dockerfile -t ghcr.io/iam1980/agent-trap .
 #
 # The build stage runs on the build host's architecture and emits a single
 # JavaScript bundle; the runtime stage has no RUN steps, so multi-arch images
@@ -13,11 +13,11 @@ COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json ./
 COPY packages/core/package.json packages/core/
 COPY packages/sinks/package.json packages/sinks/
 COPY packages/server/package.json packages/server/
-RUN pnpm install --frozen-lockfile --filter "@agent-trap/server..."
+RUN pnpm install --frozen-lockfile --filter "agent-trap..."
 COPY packages/core packages/core
 COPY packages/sinks packages/sinks
 COPY packages/server packages/server
-RUN pnpm --filter @agent-trap/server run bundle \
+RUN pnpm --filter agent-trap run bundle \
  && mkdir -p /out/data
 
 FROM gcr.io/distroless/nodejs22-debian12:nonroot

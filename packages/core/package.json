@@ -17,10 +17,11 @@
   ],
   "sideEffects": false,
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "vitest run",
-    "bench": "vitest run test/perf.test.ts"
+    "build": "node scripts/embed-dashboard.mjs && tsc -p tsconfig.build.json",
+    "typecheck": "node scripts/embed-dashboard.mjs && tsc -p tsconfig.json --noEmit",
+    "test": "node scripts/embed-dashboard.mjs && vitest run",
+    "bench": "vitest run test/perf.test.ts",
+    "embed": "node scripts/embed-dashboard.mjs"
   },
   "dependencies": {
     "@noble/hashes": "^1.5.0",

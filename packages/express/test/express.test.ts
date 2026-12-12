@@ -18,7 +18,7 @@ function setup(
   if (opts.parseBodyFirst) app.use(express.urlencoded({ extended: false }));
   const mw = agentTrap(
     { secret: SECRET, delay: { minMs: 0, maxMs: 0 } },
-    { sinks: [{ name: 't', emit: (e) => void events.push(e) }] },
+    { dataDir: false, log: false, sinks: [{ name: 't', emit: (e) => void events.push(e) }] },
   );
   app.use(mw);
   app.get('/', (_req, res) => void res.send('home'));
@@ -111,7 +111,7 @@ describe('robustness', () => {
     app.use(
       agentTrap(
         { secret: SECRET, delay: { minMs: 0, maxMs: 0 } },
-        { storage: broken, sinks: [], onError: (e) => errors.push(e) },
+        { dataDir: false, log: false, storage: broken, sinks: [], onError: (e) => errors.push(e) },
       ),
     );
     app.use((_req, res) => void res.status(404).send('app 404'));
@@ -121,16 +121,22 @@ describe('robustness', () => {
   });
 
   it('works as plain Connect/Node middleware', async () => {
-    const mw = agentTrap({ secret: SECRET, delay: { minMs: 0, maxMs: 0 } }, { sinks: [] });
+    const mw = agentTrap(
+      { secret: SECRET, delay: { minMs: 0, maxMs: 0 } },
+      { dataDir: false, log: false, sinks: [] },
+    );
     const server = http.createServer((req, res) => mw(req, res, () => res.end('next')));
     expect((await request(server).get('/.git/config')).text).toContain('[remote "origin"]');
     expect((await request(server).get('/hello')).text).toBe('next');
   });
 
   it('fails fast when configured appRoutes collide with trap paths', () => {
-    expect(() => agentTrap({ secret: SECRET, appRoutes: ['/login'] }, { sinks: [] })).toThrow(
-      /collide/,
-    );
+    expect(() =>
+      agentTrap(
+        { secret: SECRET, appRoutes: ['/login'] },
+        { dataDir: false, log: false, sinks: [] },
+      ),
+    ).toThrow(/collide/);
   });
 });
 
@@ -142,7 +148,12 @@ describe('security review regressions', () => {
     '%s: handlers mounted with app.use own their path (Apollo-style /graphql)',
     async (_n, express) => {
       const app = express();
-      app.use(agentTrap({ secret: SECRET, delay: { minMs: 0, maxMs: 0 } }, { sinks: [] }));
+      app.use(
+        agentTrap(
+          { secret: SECRET, delay: { minMs: 0, maxMs: 0 } },
+          { dataDir: false, log: false, sinks: [] },
+        ),
+      );
       app.use(
         '/graphql',
         express.json(),
@@ -163,7 +174,7 @@ describe('security review regressions', () => {
           delay: { minMs: 0, maxMs: 0 },
           allowlist: { userAgents: ['^MyMonitor'] },
         },
-        { sinks: [] },
+        { dataDir: false, log: false, sinks: [] },
       ),
     );
     app.use(express5.text({ limit: '2mb', type: '*/*' }));
@@ -181,11 +192,59 @@ describe('security review regressions', () => {
   });
 
   it('a malformed Host header falls through to the app instead of a 500', async () => {
-    const mw = agentTrap({ secret: SECRET, delay: { minMs: 0, maxMs: 0 } }, { sinks: [] });
+    const mw = agentTrap(
+      { secret: SECRET, delay: { minMs: 0, maxMs: 0 } },
+      { dataDir: false, log: false, sinks: [] },
+    );
     const server = http.createServer((req, res) => {
       req.headers.host = 'x:99999';
       mw(req, res, () => res.end('app'));
     });
     expect((await request(server).get('/.env')).text).toBe('app');
+  });
+});
+
+describe('zero-config install', () => {
+  it('persists secret, token and sessions in .agent-trap and serves the dashboard on the app', async () => {
+    const { mkdtempSync, readFileSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const dir = join(mkdtempSync(join(tmpdir(), 'at-express-')), '.agent-trap');
+    const lines: string[] = [];
+    const make = () => {
+      const app = express5();
+      const mw = agentTrap(
+        { delay: { minMs: 0, maxMs: 0 } },
+        { dataDir: dir, sinks: [], log: (l) => lines.push(l) },
+      );
+      app.use(mw);
+      app.get('/', (_q, r) => void r.send('home'));
+      return { app, mw };
+    };
+    const first = make();
+    const env = await request(first.app).get('/.env');
+    const key = /INTERNAL_API_KEY=(\S+)/.exec(env.text)![1]!;
+    const token = readFileSync(join(dir, 'admin-token'), 'utf8').trim();
+    expect(lines.join('\n')).toContain(`password: ${token}`);
+    const path = first.mw.dashboardPath!;
+    expect(path).toMatch(/^\/_agent-trap-[0-9a-f]{12}$/);
+
+    // Dashboard: hidden behind auth, served by the app itself.
+    expect((await request(first.app).get(`${path}/`)).status).toBe(401);
+    const page = await request(first.app).get(`${path}/`).auth('x', token);
+    expect(page.text).toContain('dashboard.js');
+    expect(page.headers['content-security-policy']).toContain("script-src 'self'");
+
+    // "Restart": a new middleware with the same data dir still knows the session and the canary.
+    const second = make();
+    expect(second.mw.dashboardPath).toBe(path);
+    const lookup = await request(second.app)
+      .post(`${path}/canary/check`)
+      .auth('x', token)
+      .send(key);
+    expect(lookup.body.found).toBe(1);
+    expect(lookup.body.results[0].session.requestCount).toBe(1);
+    expect(lines.join('\n')).toContain(`password in ${dir}/admin-token`);
+    expect((await request(second.app).get('/')).text).toBe('home');
   });
 });

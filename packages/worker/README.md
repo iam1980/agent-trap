@@ -22,7 +22,10 @@ database_name = "agent-trap"
 database_id = "<id>"
 ```
 
-Set `AGENT_TRAP_SECRET` with `wrangler secret put AGENT_TRAP_SECRET`. Any `AGENT_TRAP_*` variable
+Set `AGENT_TRAP_SECRET` with `wrangler secret put AGENT_TRAP_SECRET`. Also set
+`AGENT_TRAP_ADMIN_TOKEN` to serve the dashboard at `/_agent-trap-<id>/` on your site; the id is
+derived from the secret, and `npx agent-trap simulate` prints the score. Add a cron trigger and
+export `scheduled` to prune old data. Any `AGENT_TRAP_*` variable
 overrides the config. Non-trap requests go to your origin (`fetch(request)`), or to the
 `fallback` option. The client IP comes from `cf-connecting-ip`, and TLS/JA3/JA4/ASN details come
 from `request.cf`. Use D1 for storage: `KVStorage` works, but it is eventually consistent and

@@ -92,7 +92,7 @@
           h(
             'span',
             { class: 'stat' },
-            h('b', { text: s.canaryReuse }),
+            h('b', { text: s.canaryReuse == null ? '—' : s.canaryReuse }),
             ' canary reuse since restart',
           ),
         );

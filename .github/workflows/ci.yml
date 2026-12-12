@@ -70,7 +70,7 @@ jobs:
         uses: helm/kind-action@v1
       - run: |
           kind load docker-image agenttrap/agent-trap:ci --name chart-testing
-          helm install at deploy/helm/agent-trap --set image.tag=ci --set image.pullPolicy=Never --wait --timeout 180s
+          helm install at deploy/helm/agent-trap --set image.repository=agenttrap/agent-trap --set image.tag=ci --set image.pullPolicy=Never --wait --timeout 180s
           kubectl port-forward svc/at-agent-trap 18080:8080 >/dev/null 2>&1 &
           kubectl port-forward svc/at-agent-trap-admin 19090:9090 >/dev/null 2>&1 &
           sleep 3
@@ -81,7 +81,7 @@ jobs:
           curl -fs -H "Authorization: Bearer $TOKEN" localhost:19090/api/sessions | grep -q '"requestCount": 1'
           # secret must survive an upgrade (canaries keep verifying)
           before=$(kubectl get secret at-agent-trap -o jsonpath='{.data.AGENT_TRAP_SECRET}')
-          helm upgrade at deploy/helm/agent-trap --set image.tag=ci --set image.pullPolicy=Never --wait --timeout 180s
+          helm upgrade at deploy/helm/agent-trap --set image.repository=agenttrap/agent-trap --set image.tag=ci --set image.pullPolicy=Never --wait --timeout 180s
           test "$before" = "$(kubectl get secret at-agent-trap -o jsonpath='{.data.AGENT_TRAP_SECRET}')"
 
       - name: Validate nginx snippet

@@ -1,9 +1,9 @@
 # Default values for agent-trap.
 
 image:
-  repository: agenttrap/agent-trap
-  # Defaults to the chart appVersion.
-  tag: ''
+  repository: ghcr.io/iam1980/agent-trap
+  # "latest" tracks main (green CI). Pin a version (e.g. "0.1.0") for production.
+  tag: latest
   pullPolicy: IfNotPresent
 imagePullSecrets: []
 

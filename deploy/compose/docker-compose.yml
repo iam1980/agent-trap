@@ -16,7 +16,7 @@ services:
     build:
       context: ../..
       dockerfile: docker/Dockerfile
-    image: agenttrap/agent-trap:local
+    image: ghcr.io/iam1980/agent-trap:local
     environment:
       # Optional: if unset, a secret is generated once and kept in the data volume.
       AGENT_TRAP_SECRET: ${AGENT_TRAP_SECRET:-}

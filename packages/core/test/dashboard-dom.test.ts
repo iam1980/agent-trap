@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
-const dir = resolve(process.cwd(), 'src/dashboard');
+const dir = resolve(process.cwd(), 'src/admin/dashboard');
 const html = readFileSync(resolve(dir, 'index.html'), 'utf8');
 const js = readFileSync(resolve(dir, 'app.js'), 'utf8');
 
