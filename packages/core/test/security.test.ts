@@ -11,11 +11,14 @@ describe('scanner cost is bounded (no CPU DoS via real routes)', () => {
     ['64KB of "eyJ"', 'eyJ'.repeat(22_000)],
     ['64KB of letters', 'Q'.repeat(65_536)],
     ['64KB of base64-ish', 'QUJD'.repeat(16_384)],
-  ])('%s scans in well under 50ms', (_label, text) => {
-    scanForCores(SECRET, 'warm-up');
+  ])('%s: bounded work (≤2048 HMAC windows) and fast', (_label, text) => {
+    // Work is checked deterministically; the time limit is only a loose sanity bound
+    // (shared CI runners are slow: the original quadratic code took 240–1200ms here).
+    const stats = { windows: 0 };
     const t0 = performance.now();
-    scanForCores(SECRET, text);
-    expect(performance.now() - t0).toBeLessThan(50);
+    scanForCores(SECRET, text, { stats });
+    expect(stats.windows).toBeLessThanOrEqual(2048);
+    expect(performance.now() - t0).toBeLessThan(200);
   });
 
   it('a crafted 16KB header on a real route costs about as much as a normal request', async () => {
@@ -26,7 +29,7 @@ describe('scanner cost is bounded (no CPU DoS via real routes)', () => {
     const t0 = performance.now();
     for (let i = 0; i < 10; i++)
       await go({ authorization: 'eyJ'.repeat(5400), cookie: `a=${'Q'.repeat(16_000)}` });
-    expect((performance.now() - t0) / 10).toBeLessThan(15);
+    expect((performance.now() - t0) / 10).toBeLessThan(40); // was ~150ms per request before the fix
   });
 });
 

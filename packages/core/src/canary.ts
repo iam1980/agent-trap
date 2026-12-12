@@ -170,7 +170,7 @@ function base64UrlDecode(s: string): string | null {
 export function scanForCores(
   secret: string,
   text: string,
-  opts: { maxWindows?: number } = {},
+  opts: { maxWindows?: number; stats?: { windows: number } } = {},
 ): DecodedCore[] {
   if (!text) return [];
   const input = text.length > MAX_SCAN ? text.slice(0, MAX_SCAN) : text;
@@ -209,6 +209,7 @@ export function scanForCores(
   const found = new Map<string, DecodedCore>();
   const test = (w: string) => {
     budget--;
+    if (opts.stats) opts.stats.windows++;
     const d = decodeCore(secret, w);
     if (d && !found.has(d.core)) found.set(d.core, d);
   };
