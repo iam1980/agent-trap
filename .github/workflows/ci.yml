@@ -63,7 +63,8 @@ jobs:
           TOKEN=$(docker exec at /nodejs/bin/node -e "process.stdout.write(require('fs').readFileSync('/data/admin-token','utf8').trim())")
           test "$(curl -s -o /dev/null -w '%{http_code}' localhost:9090/metrics)" = 401
           curl -fs -H "Authorization: Bearer $TOKEN" localhost:9090/metrics | grep -q 'agent_trap_requests_total{node="dotenv"} 1'
-          docker exec at /nodejs/bin/node /app/agent-trap.mjs sessions | grep -q 'reqs=1'
+          # decoy host: the request for / above is recorded as a wordlist miss on the same session
+          docker exec at /nodejs/bin/node /app/agent-trap.mjs sessions | grep -q 'reqs=2'
           sleep 35; test "$(docker inspect -f '{{.State.Health.Status}}' at)" = healthy
           docker logs at
           docker rm -f at   # frees ports 8080/9090 for the compose test below
