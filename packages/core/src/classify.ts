@@ -224,6 +224,19 @@ export function classifySession(s: SessionRecord): Classification5 {
     add('scanner', 20, `Probed ${stacks.length} unrelated technologies (${stacks.join(', ')})`);
   if (probed >= 80) add('scanner', 30, `Requested ${probed} different paths`);
   else if (probed >= 25) add('scanner', 15, `Requested ${probed} different paths`);
+  const rotated = sig.uaRotation ?? 0;
+  if (rotated >= 4)
+    add(
+      'scanner',
+      rotated >= 20 ? 35 : 25,
+      `Rotated through ${rotated} different User-Agents from one IP, without keeping cookies`,
+    );
+  if ((sig.forgedForwarding ?? 0) > 0)
+    add(
+      'scanner',
+      20,
+      `Sent forged client-IP headers (X-Forwarded-For, X-Real-IP, X-Originating-IP…) ${sig.forgedForwarding} time(s): an IP-spoofing attempt`,
+    );
   if ((sig.parallelRequests ?? 0) >= 5)
     add(
       'scanner',

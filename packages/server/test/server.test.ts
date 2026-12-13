@@ -102,8 +102,54 @@ describe('standalone server', () => {
 
   it('attributes requests to the forwarded client IP behind a trusted proxy', async () => {
     const { base, r } = await start();
-    await fetch(`${base}/.env`, { headers: { 'x-forwarded-for': '198.51.100.23' } });
+    await fetch(`${base}/.env`, {
+      headers: { 'x-forwarded-for': '198.51.100.23', 'x-forwarded-proto': 'https' },
+    });
     expect((await r.storage.listSessions())[0]!.ip).toBe('198.51.100.23');
+  });
+
+  it('ignores X-Forwarded-For without X-Forwarded-Proto from a default-trusted peer, as forged', async () => {
+    const { base, r } = await start();
+    await fetch(`${base}/.env`, { headers: { 'x-forwarded-for': '1.1.1.173' } });
+    const [summary] = await r.storage.listSessions();
+    expect(summary!.ip).toBe('127.0.0.1');
+    expect((await r.storage.getSession(summary!.id))!.signals.forgedForwarding).toBe(1);
+  });
+
+  it('answers TRACE with 405 and records it as a scanner probe', async () => {
+    const { base, r } = await start();
+    const status = await new Promise<number>((resolve, reject) => {
+      const u = new URL(`${base}/`);
+      http
+        .request({ host: u.hostname, port: u.port, path: '/', method: 'TRACE' }, (res) => {
+          res.resume();
+          resolve(res.statusCode ?? 0);
+        })
+        .on('error', reject)
+        .end();
+    });
+    expect(status).toBe(405);
+    const [summary] = await r.storage.listSessions();
+    const s = (await r.storage.getSession(summary!.id))!;
+    expect(s.requests[0]!.method).toBe('TRACE');
+    expect(s.signals.payloadKinds).toContain('HTTP TRACE (cross-site tracing)');
+  });
+
+  it('groups a scanner rotating its User-Agent into one session', async () => {
+    const { base, r } = await start();
+    for (let i = 0; i < 12; i++)
+      await fetch(`${base}/.env`, {
+        headers: { 'user-agent': `Mozilla/5.0 (rot ${i}) Chrome/1${i}0` },
+      });
+    const sessions = await r.storage.listSessions();
+    expect(sessions.length).toBe(4); // 3 before the rotation is recognised, then one
+    const main = sessions.find((x) => x.requestCount === 9)!;
+    const s = (await r.storage.getSession(main.id))!;
+    expect(s.signals.uaRotation).toBe(12);
+    expect(s.signals.linkedSessions.length).toBe(3);
+    expect(s.score.categoryReasons?.scanner?.some((x) => /Rotated through 12/.test(x.detail))).toBe(
+      true,
+    );
   });
 
   it('admin API: health, auth, metrics, sessions, canary check', async () => {

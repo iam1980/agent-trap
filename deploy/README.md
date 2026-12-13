@@ -15,7 +15,7 @@ balancer, or your proxy), like any other container.
 ## 1. Decoy host
 
 ```bash
-docker run -d -p 8080:8080 -v agent-trap-data:/data ghcr.io/iam1980/agent-trap
+docker run -d --pull always -p 8080:8080 -v agent-trap-data:/data ghcr.io/iam1980/agent-trap
 ```
 
 Point a DNS name at it, for example `admin-old.example.com` or `staging-api.example.com`. Every
@@ -25,7 +25,7 @@ so every session is signal.
 ## 2. In front of your app
 
 ```bash
-docker run -d -p 80:8080 -v agent-trap-data:/data \
+docker run -d --pull always -p 80:8080 -v agent-trap-data:/data \
   -e AGENT_TRAP_UPSTREAM=http://your-app:3000 ghcr.io/iam1980/agent-trap
 ```
 
@@ -71,9 +71,15 @@ Mount `agent-trap.config.yaml` at `/app/agent-trap.config.yaml` (sample:
 ## Client IPs
 
 agent-trap only trusts `X-Forwarded-For` / `X-Real-IP` / `X-TLS-*` headers when the direct peer is
-in `server.trustProxy`. The default is loopback plus private ranges, which covers proxies on the
-same host or container network. If your proxy reaches agent-trap over a public address, add that
-address explicitly.
+a trusted proxy. With no configuration, a peer on loopback or a private range is trusted only when
+the request also carries `X-Forwarded-Proto` (or `Forwarded`). Real proxies add it: the nginx
+snippet sets it, and Caddy, Traefik and Kubernetes ingress controllers add it on their own.
+Scanners that forge `X-Forwarded-For` to hide their address usually don't, so their forged value is
+ignored and counted as scanner evidence. Forwarding values that are not IP addresses are always
+ignored.
+
+To trust a proxy unconditionally, or one that reaches agent-trap over a public address, list it:
+`AGENT_TRAP_TRUST_PROXY=10.0.0.5,192.168.1.0/24` (or `server.trustProxy` in the config file).
 
 ## robots.txt
 

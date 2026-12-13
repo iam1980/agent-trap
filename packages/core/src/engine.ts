@@ -76,6 +76,19 @@ export const consoleJsonSink = (): EventSink => ({
   emit: (e) => console.log(JSON.stringify({ source: 'agent-trap', ...e })),
 });
 
+/** Distinct UAs from one IP (cookieless, non-browser) that count as rotation. */
+const ROTATION_MIN_UAS = 4;
+const ROTATION_WINDOW_MS = 10 * 60_000;
+/** Headers sent to spoof the client IP (WAF/allowlist bypass); real proxies do not add these. */
+const SPOOF_HEADERS = ['x-originating-ip', 'x-remote-ip', 'x-remote-addr'];
+const TRACE_KIND = 'HTTP TRACE (cross-site tracing)';
+
+/** Browsers send Sec-Fetch-* and a real Accept-Language (HTTP libraries send neither, or "*"). */
+function looksLikeBrowser(req: Request): boolean {
+  const lang = req.headers.get('accept-language');
+  return req.headers.has('sec-fetch-mode') && !!lang && lang.trim() !== '*';
+}
+
 const MARKER_KINDS = new Set<CanaryKind>([
   'ticket',
   'prose_link',
@@ -431,6 +444,7 @@ export class AgentTrap {
       const decodedQuery = safeDecode(url.search);
       if (looksLikeSqli(decodedQuery) || looksLikeSqli(safeDecode(path))) sig.sqliProbes++;
       this.noteProbe(sig, npath, `${safeDecode(path)} ${decodedQuery} ${rawBody.slice(0, 4096)}`);
+      this.noteForged(sig, req, meta);
 
       // --- render ----------------------------------------------------------------
       const issued: CanaryRecord[] = [];
@@ -717,6 +731,10 @@ export class AgentTrap {
         sig.parallelRequests = (sig.parallelRequests ?? 0) + 1;
       sig.misses = (sig.misses ?? 0) + 1;
       this.noteProbe(sig, npath, `${safeDecode(url.pathname)} ${safeDecode(url.search)}`);
+      this.noteForged(sig, req, meta);
+      const method = meta.originalMethod ?? req.method;
+      if (/^(TRACE|TRACK)$/i.test(method) && !(sig.payloadKinds ?? []).includes(TRACE_KIND))
+        sig.payloadKinds = [...(sig.payloadKinds ?? []), TRACE_KIND];
       session.requestCount++;
       session.lastSeenAt = now;
       session.lastResponseAt = now;
@@ -724,7 +742,7 @@ export class AgentTrap {
         session.requests,
         {
           ts: now,
-          method: req.method,
+          method,
           path: npath,
           query: url.search.slice(0, 512),
           node: 'miss',
@@ -776,7 +794,43 @@ export class AgentTrap {
   private lockKey(req: Request, meta: RequestMeta, ua: string, now: number): string {
     const cookieId = parseCookies(req.headers.get('cookie'))[this.config.cookieName];
     if (cookieId && /^[\w-]{8,64}$/.test(cookieId)) return cookieId;
-    return `${meta.ip}|${ua}|${Math.floor(now / this.config.limits.maxSessionAgeMs)}`;
+    const t = this.uaTracker.get(meta.ip);
+    const rotating =
+      !!t &&
+      !looksLikeBrowser(req) &&
+      now - t.last <= ROTATION_WINDOW_MS &&
+      t.uas.size + (t.uas.has(ua) ? 0 : 1) >= ROTATION_MIN_UAS;
+    const key = rotating ? `rot|${meta.ip}` : `${meta.ip}|${ua}`;
+    return `${key}|${Math.floor(now / this.config.limits.maxSessionAgeMs)}`;
+  }
+
+  /** Per IP: distinct User-Agents of cookieless, non-browser requests in a sliding window. */
+  private readonly uaTracker = new Map<
+    string,
+    { uas: Set<string>; last: number; earlier: Set<string> }
+  >();
+
+  private noteUserAgent(req: Request, meta: RequestMeta, ua: string, now: number) {
+    // Real browsers always send Sec-Fetch-*: never group them (people behind one NAT).
+    if (looksLikeBrowser(req)) return undefined;
+    let t = this.uaTracker.get(meta.ip);
+    if (!t || now - t.last > ROTATION_WINDOW_MS) {
+      this.uaTracker.delete(meta.ip);
+      t = { uas: new Set(), last: now, earlier: new Set() };
+      this.uaTracker.set(meta.ip, t);
+      if (this.uaTracker.size > 20_000) {
+        const oldest = this.uaTracker.keys().next().value;
+        if (oldest !== undefined) this.uaTracker.delete(oldest);
+      }
+    }
+    t.last = now;
+    if (t.uas.size < 1000) t.uas.add(ua);
+    return { rotating: t.uas.size >= ROTATION_MIN_UAS, count: t.uas.size, earlier: t.earlier };
+  }
+
+  private noteForged(sig: SessionRecord['signals'], req: Request, meta: RequestMeta) {
+    if (meta.forgedForwarding || SPOOF_HEADERS.some((h) => req.headers.has(h)))
+      sig.forgedForwarding = (sig.forgedForwarding ?? 0) + 1;
   }
 
   /** In-process mutex per key; returns an idempotent unlock. */
@@ -945,10 +999,14 @@ export class AgentTrap {
         }
       }
     }
+    // Cookieless, non-browser clients cycling User-Agents from one IP (Nuclei and friends
+    // randomise the UA per request) are grouped into one session per IP.
+    const rotation = session ? undefined : this.noteUserAgent(req, meta, ua, now);
+    const fallbackKey = rotation?.rotating ? `rot|${meta.ip}` : `${meta.ip}|${ua}`;
     if (!session) {
       identifiedBy = 'ip-ua';
       const bucket = Math.floor(now / this.config.limits.maxSessionAgeMs);
-      const id = `s${hmacHex(this.secret, `sid|${meta.ip}|${ua}|${bucket}`).slice(0, 23)}`;
+      const id = `s${hmacHex(this.secret, `sid|${fallbackKey}|${bucket}`).slice(0, 23)}`;
       session = await this.storage.getSession(id);
       if (session && now - session.createdAt > this.config.limits.maxSessionAgeMs)
         session = undefined;
@@ -958,8 +1016,17 @@ export class AgentTrap {
     if (!session) {
       isNew = true;
       const bucket = Math.floor(now / this.config.limits.maxSessionAgeMs);
-      const id = `s${hmacHex(this.secret, `sid|${meta.ip}|${ua}|${bucket}`).slice(0, 23)}`;
+      const id = `s${hmacHex(this.secret, `sid|${fallbackKey}|${bucket}`).slice(0, 23)}`;
       session = this.newSession(id, meta, ua, req, now);
+    }
+    if (rotation) {
+      if (rotation.rotating) {
+        session.signals.uaRotation = Math.max(session.signals.uaRotation ?? 0, rotation.count);
+        // Link the few per-UA sessions created before the rotation was recognised.
+        for (const other of rotation.earlier)
+          if (other !== session.id && !session.signals.linkedSessions.includes(other))
+            pushBounded(session.signals.linkedSessions, other, 50);
+      } else rotation.earlier.add(session.id);
     }
     session.identifiedBy = identifiedBy;
     if (!session.ips.includes(meta.ip)) pushBounded(session.ips, meta.ip, 50);

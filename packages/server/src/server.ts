@@ -18,7 +18,7 @@ import {
 import { nodeSinkFromSpec } from '@agent-trap/sinks/node';
 import { adminHandler } from './admin.js';
 import type { LoadedConfig } from './config.js';
-import { isTrusted, resolveClient, stripMappedPrefix, toFetchHeaders } from './net.js';
+import { forwardingTrusted, resolveClient, toFetchHeaders } from './net.js';
 import { resolvePaths } from './paths.js';
 import { proxyRequest } from './proxy.js';
 import { SqliteStorage } from './sqlite.js';
@@ -171,10 +171,11 @@ export async function startServer(
   );
   const upstream = cfg.server.upstream ? new URL(cfg.server.upstream) : undefined;
   const trusted = cfg.server.trustProxy;
+  const explicitProxy = cfg.trustProxyExplicit;
   const decoyHost = !cfg.server.upstream && !cfg.server.appUrl;
 
   const onRequest = async (req: IncomingMessage, res: ServerResponse) => {
-    const meta = resolveClient(req.socket.remoteAddress, req.headers, trusted);
+    const meta = resolveClient(req.socket.remoteAddress, req.headers, trusted, explicitProxy);
     let url: URL;
     try {
       url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
@@ -184,6 +185,16 @@ export async function startServer(
     }
     const isTrap = trap.isTrapPath(url.pathname);
     const method = req.method ?? 'GET';
+    // TRACE/TRACK cannot be represented as a Fetch Request: a classic scanner probe.
+    if (/^(TRACE|TRACK)$/i.test(method) && (isTrap || !upstream)) {
+      await trap.recordMiss(new Request(url, { headers: toFetchHeaders(req.headers) }), {
+        ...meta,
+        originalMethod: method.toUpperCase(),
+      });
+      res.writeHead(405, { allow: 'GET, HEAD, POST', 'content-type': 'text/plain' });
+      res.end('Method Not Allowed\n');
+      return;
+    }
     const hasBody = isTrap && method !== 'GET' && method !== 'HEAD';
     const request = new Request(url, {
       method,
@@ -200,7 +211,7 @@ export async function startServer(
         req,
         res,
         meta.ip,
-        isTrusted(stripMappedPrefix(req.socket.remoteAddress ?? ''), trusted),
+        forwardingTrusted(req.socket.remoteAddress, req.headers, trusted, explicitProxy),
       );
     }
     // Decoy host (no real app behind us): an unknown path is a wordlist miss worth recording.

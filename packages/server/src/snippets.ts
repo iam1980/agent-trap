@@ -55,7 +55,7 @@ location ~* "${re}" {
 
 # Optional: let agent-trap see robots.txt fetches. Enable robots.serve in the
 # config and copy your existing rules into robots.extra, then uncomment:
-# location = /robots.txt { proxy_pass ${upstream.replace(/\/$/, '')}; proxy_set_header X-Real-IP $remote_addr; proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for; }
+# location = /robots.txt { proxy_pass ${upstream.replace(/\/$/, '')}; proxy_set_header X-Real-IP $remote_addr; proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for; proxy_set_header X-Forwarded-Proto $scheme; }
 `;
     case 'caddy':
       return `${header(trap, '#', note)}

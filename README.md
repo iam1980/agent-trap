@@ -12,7 +12,7 @@ agents (Claude Code, Codex, browser-use) when someone points one at your site.
 **Run it (one command, no config):**
 
 ```bash
-docker run -d --name agent-trap -p 8080:8080 -p 127.0.0.1:9090:9090 \
+docker run -d --pull always --name agent-trap -p 8080:8080 -p 127.0.0.1:9090:9090 \
   -v agent-trap-data:/data ghcr.io/iam1980/agent-trap
 ```
 

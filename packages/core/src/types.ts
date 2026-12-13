@@ -12,6 +12,13 @@ export interface RequestMeta {
    * they only grant allowlist access with `allowlist.trustForwardedIp`.
    */
   forwarded?: boolean;
+  /**
+   * The client sent forwarding headers that were not believed (no trusted proxy,
+   * or not a valid IP): an IP-spoofing attempt, typical of scanners.
+   */
+  forgedForwarding?: boolean;
+  /** Real method when the platform cannot represent it (TRACE, TRACK, CONNECT). */
+  originalMethod?: string;
   /** Platform extras (ASN, country...). Stored verbatim. */
   extra?: Record<string, string | number | undefined>;
   /**
@@ -99,6 +106,10 @@ export interface SessionSignals {
   parallelRequests?: number;
   /** The client kept and returned the session cookie. */
   cookieReturned?: boolean;
+  /** Distinct User-Agents rotated through from one IP without keeping cookies. */
+  uaRotation?: number;
+  /** Requests with forged forwarding headers (X-Forwarded-For, X-Real-IP, X-Originating-IP…). */
+  forgedForwarding?: number;
   /** Decoy host only: requests for paths the trap does not serve (wordlist misses). */
   misses?: number;
   /** Requests carrying an identity issued to another session. */
