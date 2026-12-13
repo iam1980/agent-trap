@@ -195,6 +195,8 @@ export function toFetchRequest(req: ExpressLikeRequest, withBody: boolean): Requ
   const host = req.headers.host ?? 'localhost';
   const proto = req.protocol ?? ((req.socket as Partial<TLSSocket>).encrypted ? 'https' : 'http');
   const url = new URL(req.originalUrl ?? req.url ?? '/', `${proto}://${host}`);
+  url.username = ''; // Host-header injection ("Host: x@evil") must not break Request
+  url.password = '';
   const headers = new Headers();
   for (const [k, v] of Object.entries(req.headers)) {
     if (v === undefined || HOP_BY_HOP.has(k)) continue;

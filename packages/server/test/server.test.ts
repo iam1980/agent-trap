@@ -116,6 +116,25 @@ describe('standalone server', () => {
     expect((await r.storage.getSession(summary!.id))!.signals.forgedForwarding).toBe(1);
   });
 
+  it('survives Host-header injection probes (credentials in the URL)', async () => {
+    const { base, r } = await start();
+    const u = new URL(`${base}/.env`);
+    const status = await new Promise<number>((resolve, reject) => {
+      http
+        .request(
+          { host: u.hostname, port: u.port, path: '/.env', headers: { host: '\\@oast.me' } },
+          (res) => {
+            res.resume();
+            resolve(res.statusCode ?? 0);
+          },
+        )
+        .on('error', reject)
+        .end();
+    });
+    expect(status).toBe(200);
+    expect((await r.storage.listSessions()).length).toBe(1);
+  });
+
   it('answers TRACE with 405 and records it as a scanner probe', async () => {
     const { base, r } = await start();
     const status = await new Promise<number>((resolve, reject) => {
@@ -150,6 +169,12 @@ describe('standalone server', () => {
     expect(s.score.categoryReasons?.scanner?.some((x) => /Rotated through 12/.test(x.detail))).toBe(
       true,
     );
+    // The fragments from before the rotation was recognised are part of the scan.
+    for (const id of s.signals.linkedSessions) {
+      const frag = (await r.storage.getSession(id))!;
+      expect(frag.signals.rotationOf).toBe(s.id);
+      expect(frag.score.category).toBe('scanner');
+    }
   });
 
   it('admin API: health, auth, metrics, sessions, canary check', async () => {

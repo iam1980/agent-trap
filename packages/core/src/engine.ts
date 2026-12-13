@@ -807,7 +807,7 @@ export class AgentTrap {
   /** Per IP: distinct User-Agents of cookieless, non-browser requests in a sliding window. */
   private readonly uaTracker = new Map<
     string,
-    { uas: Set<string>; last: number; earlier: Set<string> }
+    { uas: Set<string>; last: number; earlier: Set<string>; marked: Set<string> }
   >();
 
   private noteUserAgent(req: Request, meta: RequestMeta, ua: string, now: number) {
@@ -816,7 +816,7 @@ export class AgentTrap {
     let t = this.uaTracker.get(meta.ip);
     if (!t || now - t.last > ROTATION_WINDOW_MS) {
       this.uaTracker.delete(meta.ip);
-      t = { uas: new Set(), last: now, earlier: new Set() };
+      t = { uas: new Set(), last: now, earlier: new Set(), marked: new Set() };
       this.uaTracker.set(meta.ip, t);
       if (this.uaTracker.size > 20_000) {
         const oldest = this.uaTracker.keys().next().value;
@@ -825,7 +825,12 @@ export class AgentTrap {
     }
     t.last = now;
     if (t.uas.size < 1000) t.uas.add(ua);
-    return { rotating: t.uas.size >= ROTATION_MIN_UAS, count: t.uas.size, earlier: t.earlier };
+    return {
+      rotating: t.uas.size >= ROTATION_MIN_UAS,
+      count: t.uas.size,
+      earlier: t.earlier,
+      marked: t.marked,
+    };
   }
 
   private noteForged(sig: SessionRecord['signals'], req: Request, meta: RequestMeta) {
@@ -1023,9 +1028,25 @@ export class AgentTrap {
       if (rotation.rotating) {
         session.signals.uaRotation = Math.max(session.signals.uaRotation ?? 0, rotation.count);
         // Link the few per-UA sessions created before the rotation was recognised.
-        for (const other of rotation.earlier)
-          if (other !== session.id && !session.signals.linkedSessions.includes(other))
+        for (const other of rotation.earlier) {
+          if (other === session.id) continue;
+          if (!session.signals.linkedSessions.includes(other))
             pushBounded(session.signals.linkedSessions, other, 50);
+          if (rotation.marked.has(other)) continue;
+          // The fragment is classified as part of the scan, not as a one-request "visitor".
+          rotation.marked.add(other);
+          const frag = await this.storage.getSession(other);
+          if (frag && !frag.signals.rotationOf) {
+            frag.signals.rotationOf = session.id;
+            frag.signals.uaRotation = rotation.count;
+            if (!frag.signals.linkedSessions.includes(session.id))
+              pushBounded(frag.signals.linkedSessions, session.id, 50);
+            frag.score = scoreSession(frag, {
+              highScoreThreshold: this.config.scoring.highScoreThreshold,
+            });
+            await this.storage.putSession(frag);
+          }
+        }
       } else rotation.earlier.add(session.id);
     }
     session.identifiedBy = identifiedBy;

@@ -179,6 +179,10 @@ export async function startServer(
     let url: URL;
     try {
       url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
+      // Host-header injection probes ("Host: x@evil") would put credentials in the URL,
+      // which a Fetch Request rejects.
+      url.username = '';
+      url.password = '';
     } catch {
       res.writeHead(400).end();
       return;

@@ -108,6 +108,8 @@ export interface SessionSignals {
   cookieReturned?: boolean;
   /** Distinct User-Agents rotated through from one IP without keeping cookies. */
   uaRotation?: number;
+  /** This session is a fragment of a User-Agent-rotating scan: the scan's main session. */
+  rotationOf?: string;
   /** Requests with forged forwarding headers (X-Forwarded-For, X-Real-IP, X-Originating-IP…). */
   forgedForwarding?: number;
   /** Decoy host only: requests for paths the trap does not serve (wordlist misses). */

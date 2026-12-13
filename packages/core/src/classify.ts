@@ -224,6 +224,12 @@ export function classifySession(s: SessionRecord): Classification5 {
     add('scanner', 20, `Probed ${stacks.length} unrelated technologies (${stacks.join(', ')})`);
   if (probed >= 80) add('scanner', 30, `Requested ${probed} different paths`);
   else if (probed >= 25) add('scanner', 15, `Requested ${probed} different paths`);
+  if (sig.rotationOf)
+    add(
+      'scanner',
+      50,
+      `Part of a scan that rotated User-Agents from this IP (main session ${sig.rotationOf})`,
+    );
   const rotated = sig.uaRotation ?? 0;
   if (rotated >= 4)
     add(
