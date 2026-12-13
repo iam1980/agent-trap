@@ -118,17 +118,42 @@ export function createAdminHandler(trap: AgentTrap, opts: AdminHandlerOptions = 
       const all = await trap.storage.listSessions({ limit: 1000 });
       const byLabel: Record<string, number> = {};
       const byClassification: Record<string, number> = {};
+      const byCategory: Record<string, number> = {
+        'ai-agent': 0,
+        scanner: 0,
+        human: 0,
+        crawler: 0,
+        unclassified: 0,
+      };
+      // Sessions first seen per day, by category, for the last 14 days.
+      const DAY = 86_400_000;
+      const today = Math.floor(Date.now() / DAY);
+      const daily = Array.from({ length: 14 }, (_, i) => ({
+        day: new Date((today - 13 + i) * DAY).toISOString().slice(0, 10),
+        'ai-agent': 0,
+        scanner: 0,
+        human: 0,
+        crawler: 0,
+        unclassified: 0,
+      }));
       for (const s of all) {
         byLabel[s.label] = (byLabel[s.label] ?? 0) + 1;
         byClassification[s.classification] = (byClassification[s.classification] ?? 0) + 1;
+        const cat = s.category ?? 'unclassified';
+        byCategory[cat] = (byCategory[cat] ?? 0) + 1;
+        const idx = Math.floor(s.createdAt / DAY) - (today - 13);
+        const bucket = daily[idx] as Record<string, number | string> | undefined;
+        if (bucket) bucket[cat] = (bucket[cat] as number) + 1;
       }
-      const dayAgo = Date.now() - 86_400_000;
       return respond(200, {
         sessions: all.length,
         sampled: all.length === 1000,
-        last24h: all.filter((s) => s.lastSeenAt >= dayAgo).length,
+        last24h: all.filter((s) => s.lastSeenAt >= Date.now() - DAY).length,
         byLabel,
         byClassification,
+        byCategory,
+        daily,
+        traffic: trap.trafficStats(),
         canaryReuse: opts.metrics?.value('agent_trap_canary_reuse_total') ?? null,
       });
     }
@@ -137,13 +162,18 @@ export function createAdminHandler(trap: AgentTrap, opts: AdminHandlerOptions = 
         const v = Math.floor(Number(url.searchParams.get(k) ?? d));
         return Number.isFinite(v) && v >= 0 ? v : d;
       };
+      const limit = Math.min(Math.max(n('limit', 50), 1), 1000);
+      const offset = n('offset', 0);
+      const minScore = n('minScore', 0);
+      const category = url.searchParams.get('category');
+      if (!category)
+        return respond(200, await trap.storage.listSessions({ limit, offset, minScore }));
+      const all = await trap.storage.listSessions({ limit: 1000, minScore });
       return respond(
         200,
-        await trap.storage.listSessions({
-          limit: Math.min(Math.max(n('limit', 50), 1), 1000),
-          offset: n('offset', 0),
-          minScore: n('minScore', 0),
-        }),
+        all
+          .filter((s) => (s.category ?? 'unclassified') === category)
+          .slice(offset, offset + limit),
       );
     }
     const m = /^\/api\/sessions\/([\w-]{1,64})$/.exec(path);

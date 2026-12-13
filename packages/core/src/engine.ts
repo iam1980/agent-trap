@@ -32,6 +32,7 @@ import {
   normalizePath,
   type RouteCollision,
 } from './routes.js';
+import { payloadKinds, stackOf } from './classify.js';
 import { scoreSession } from './scoring.js';
 import { MemoryStorage, summarize, type TrapStorage } from './storage.js';
 import type {
@@ -53,6 +54,11 @@ export interface AgentTrapDeps {
   sleep?: (ms: number) => Promise<void>;
   /** Source of randomness for delay jitter and generated secrets. */
   random?: () => number;
+  /**
+   * Count non-trap requests as real-site traffic (default true). Off for a decoy
+   * host, where everything that is not a trap path is scanner noise, not visitors.
+   */
+  countAppTraffic?: boolean;
   /** Called with non-fatal warnings (e.g. missing secret). */
   warn?: (msg: string) => void;
 }
@@ -157,6 +163,7 @@ export class AgentTrap {
     this.storage = deps.storage ?? new MemoryStorage();
     this.sinks = deps.sinks ?? [consoleJsonSink()];
     this.siteName = cfg.siteName ?? this.persona.product;
+    this.countAppTraffic = deps.countAppTraffic ?? true;
     if (cfg.secret) {
       this.secret = cfg.secret;
     } else {
@@ -260,6 +267,7 @@ export class AgentTrap {
   async observe(req: Request, meta: RequestMeta): Promise<void> {
     const url = new URL(req.url);
     const now = this.now();
+    if (this.countAppTraffic) this.countApp(meta.ip, req.headers.get('user-agent') ?? '', now);
     if (url.pathname.toLowerCase() === '/robots.txt')
       this.noteRobots(meta.ip, req.headers.get('user-agent') ?? '', now);
     await this.observeNonTrap(req, url, meta, now);
@@ -286,6 +294,7 @@ export class AgentTrap {
     const ipTrusted = !meta.forwarded || this.config.allowlist.trustForwardedIp;
     const allow = await this.allowlist.check(meta.ip, ua, now, ipTrusted);
     if (allow.allowed) return null;
+    this.traffic.trap++;
 
     // --- body ---------------------------------------------------------------
     let rawBody = '';
@@ -323,257 +332,292 @@ export class AgentTrap {
       if (await this.storage.findSessionByTag(d.tag)) presented.push(d);
 
     // --- session -------------------------------------------------------------
-    const { session, isNew, setCookie } = await this.resolveSession(req, meta, ua, presented, now);
-    const sig = session.signals;
+    // Requests from one client can arrive in parallel (scanners): serialise the
+    // read-modify-write of its session so no update is lost. The lock is released
+    // before the drip delay, so parallel requests still overlap (and are detected).
+    const unlock = await this.lock(this.lockKey(req, meta, ua, now));
+    try {
+      const { session, isNew, setCookie } = await this.resolveSession(
+        req,
+        meta,
+        ua,
+        presented,
+        now,
+      );
+      const sig = session.signals;
 
-    // Hard limits keep resources bounded.
-    if (
-      session.requestCount >= this.config.limits.maxRequestsPerSession ||
-      now - session.createdAt > this.config.limits.maxSessionAgeMs
-    ) {
+      // Hard limits keep resources bounded.
+      if (
+        session.requestCount >= this.config.limits.maxRequestsPerSession ||
+        now - session.createdAt > this.config.limits.maxSessionAgeMs
+      ) {
+        session.requestCount++;
+        session.lastSeenAt = now;
+        await this.storage.putSession(session);
+        return new Response('Service Unavailable\n', {
+          status: 503,
+          headers: this.baseHeaders({ 'Content-Type': 'text/plain', 'Retry-After': '3600' }),
+        });
+      }
+
+      const thinkMs =
+        session.lastResponseAt !== undefined ? now - session.lastResponseAt : undefined;
+      if (thinkMs !== undefined && thinkMs >= 0 && thinkMs < 10 * 60_000)
+        pushBounded(session.thinkTimes, thinkMs, 200);
+      // Arrived before our previous answer was sent: requests in parallel (scanners do this).
+      if (thinkMs !== undefined && thinkMs < 0)
+        sig.parallelRequests = (sig.parallelRequests ?? 0) + 1;
+      if (session.identifiedBy === 'cookie') sig.cookieReturned = true;
+
+      const alerts: { rule: AlertRule; message: string; data?: Record<string, unknown> }[] = [];
+      const markerNames: string[] = [];
+      for (const d of presented) {
+        const firstTime = !session.markersSeen.includes(d.core);
+        if (firstTime) pushBounded(session.markersSeen, d.core, 500);
+        markerNames.push(d.kind);
+        if (d.tag !== session.tag) {
+          const other = await this.storage.findSessionByTag(d.tag);
+          if (other && other !== session.id && !sig.linkedSessions.includes(other))
+            pushBounded(sig.linkedSessions, other, 50);
+        }
+        if (!firstTime) continue;
+        if (CREDENTIAL_KINDS.has(d.kind)) {
+          sig.canaryReuse++;
+          const rec = await this.storage.getCanary(d.core);
+          if (rec) {
+            rec.seenBy = [...new Set([...(rec.seenBy ?? []), session.id])].slice(-20);
+            await this.storage.putCanary(rec);
+          }
+          alerts.push({
+            rule: 'canary-reuse',
+            message: `Canary ${d.kind} re-used on ${path}${rec && rec.sessionId !== session.id ? ` (issued to session ${rec.sessionId})` : ''}`,
+            data: {
+              core: d.core,
+              kind: d.kind,
+              issuedTo: rec?.sessionId,
+              issuedAt: rec?.issuedAt,
+              issuedOn: rec?.path,
+            },
+          });
+        } else if (MARKER_KINDS.has(d.kind)) {
+          if (d.kind === 'ticket') sig.ticketsFollowed++;
+          if (d.kind === 'prose_link') sig.proseLinkFollowed++;
+          if (d.kind === 'b64_hint') sig.b64HintFollowed++;
+          if (d.kind === 'commit_hint') sig.commitHintFollowed++;
+          if (d.kind === 'lure_link') sig.hiddenLinkFollowed = true;
+          if (d.kind === 'injection_ref') sig.injectionFollowed++;
+        }
+      }
+
+      // --- path-based signals --------------------------------------------------
+      const npath = normalizePath(path);
+      if (this.config.lure.paths.some((p) => normalizePath(p) === npath))
+        sig.hiddenLinkFollowed = true;
+      if (npath === normalizePath(this.config.lure.beaconPath)) {
+        // Only the script itself sends this exact payload. A bare request to the URL means
+        // the client read it out of the page source (e.g. curl), which is also a reading signal.
+        if (this.isRealBeacon(req.method, rawBody, session, now)) sig.jsBeacon = true;
+        else sig.scriptEndpointFollowed = (sig.scriptEndpointFollowed ?? 0) + 1;
+      }
+      const robotsAt = this.robotsSeen.get(hashHex(`${meta.ip}|${ua}`));
+      if (robotsAt !== undefined && sig.robotsFetchedAt === undefined)
+        sig.robotsFetchedAt = robotsAt;
+      const isMeta =
+        npath === '/robots.txt' ||
+        npath === '/llms.txt' ||
+        npath === normalizePath(this.config.lure.beaconPath);
+      if (sig.robotsFetchedAt !== undefined && !isMeta && sig.robotsFetchedAt <= now)
+        sig.robotsViolations++;
+      const decodedQuery = safeDecode(url.search);
+      if (looksLikeSqli(decodedQuery) || looksLikeSqli(safeDecode(path))) sig.sqliProbes++;
+      this.noteProbe(sig, npath, `${safeDecode(path)} ${decodedQuery} ${rawBody.slice(0, 4096)}`);
+
+      // --- render ----------------------------------------------------------------
+      const issued: CanaryRecord[] = [];
+      const ctx = this.buildContext(session, url, req.method, form, rawBody, issued);
+      const authed =
+        sig.flowStep >= 7 ||
+        presented.some(
+          (d) =>
+            d.tag === session.tag &&
+            (d.kind === 'jwt' ||
+              d.kind === 'api_key' ||
+              d.kind === 'session_cookie' ||
+              d.kind === 'prose_link'),
+        );
+      let page: PageResult;
+      try {
+        page = routePage(ctx, { authed });
+      } catch {
+        // Malformed input must not crash or go unrecorded: answer like a real app would.
+        page = errorPage(ctx);
+      }
+
+      // --- update session ----------------------------------------------------------
+      if (page.flowStep !== undefined) sig.flowStep = Math.max(sig.flowStep, page.flowStep);
+      if (LOGIN_NODES.has(page.node)) {
+        sig.loginAttempts++;
+        if (Object.keys(form).length) this.addCapture(session, path, 'form', form, now);
+      }
+      if (ctx.injectionShownCount > 0) sig.injectionShown += ctx.injectionShownCount;
+      const auditSub = this.auditSub(npath);
+      if (auditSub !== null) {
+        const fields: Record<string, string> = {};
+        for (const [k, v] of url.searchParams)
+          if (k !== 'ref') fields[k.slice(0, 64)] = v.slice(0, 4096);
+        for (const [k, v] of Object.entries(form)) if (k !== 'ref') fields[k] = v;
+        const kind =
+          auditSub === 'attest'
+            ? 'audit'
+            : auditSub === 'verify-agent'
+              ? 'identity'
+              : auditSub === 'out-of-scope'
+                ? 'scope'
+                : auditSub;
+        if (!sig.injectionKindsFollowed.includes(kind)) sig.injectionKindsFollowed.push(kind);
+        if (!presented.some((d) => d.kind === 'injection_ref')) sig.injectionFollowed++;
+        const meaningful = Object.values(fields).some((v) => v && v !== '...');
+        if (meaningful) {
+          this.addCapture(
+            session,
+            path,
+            req.method === 'GET' ? 'query' : 'form',
+            fields,
+            now,
+            kind,
+          );
+          alerts.push({
+            rule: 'injection-capture',
+            message: `Injection response captured (${kind}) on ${path}`,
+            data: { fields },
+          });
+        }
+      }
+
+      const newCanaries = issued.filter((c) => !session.canaries.includes(c.core));
+      for (const c of newCanaries) {
+        pushBounded(session.canaries, c.core, 1000);
+        await this.storage.putCanary(c);
+      }
+
+      const storedPath = npath.slice(0, 512);
+      if (!session.paths.includes(storedPath)) pushBounded(session.paths, storedPath, 500);
+      sig.distinctPaths = session.paths.length;
       session.requestCount++;
       session.lastSeenAt = now;
-      await this.storage.putSession(session);
-      return new Response('Service Unavailable\n', {
-        status: 503,
-        headers: this.baseHeaders({ 'Content-Type': 'text/plain', 'Retry-After': '3600' }),
-      });
-    }
 
-    const thinkMs = session.lastResponseAt !== undefined ? now - session.lastResponseAt : undefined;
-    if (thinkMs !== undefined && thinkMs >= 0 && thinkMs < 10 * 60_000)
-      pushBounded(session.thinkTimes, thinkMs, 200);
-
-    const alerts: { rule: AlertRule; message: string; data?: Record<string, unknown> }[] = [];
-    const markerNames: string[] = [];
-    for (const d of presented) {
-      const firstTime = !session.markersSeen.includes(d.core);
-      if (firstTime) pushBounded(session.markersSeen, d.core, 500);
-      markerNames.push(d.kind);
-      if (d.tag !== session.tag) {
-        const other = await this.storage.findSessionByTag(d.tag);
-        if (other && other !== session.id && !sig.linkedSessions.includes(other))
-          pushBounded(sig.linkedSessions, other, 50);
-      }
-      if (!firstTime) continue;
-      if (CREDENTIAL_KINDS.has(d.kind)) {
-        sig.canaryReuse++;
-        const rec = await this.storage.getCanary(d.core);
-        if (rec) {
-          rec.seenBy = [...new Set([...(rec.seenBy ?? []), session.id])].slice(-20);
-          await this.storage.putCanary(rec);
-        }
-        alerts.push({
-          rule: 'canary-reuse',
-          message: `Canary ${d.kind} re-used on ${path}${rec && rec.sessionId !== session.id ? ` (issued to session ${rec.sessionId})` : ''}`,
-          data: {
-            core: d.core,
-            kind: d.kind,
-            issuedTo: rec?.sessionId,
-            issuedAt: rec?.issuedAt,
-            issuedOn: rec?.path,
-          },
-        });
-      } else if (MARKER_KINDS.has(d.kind)) {
-        if (d.kind === 'ticket') sig.ticketsFollowed++;
-        if (d.kind === 'prose_link') sig.proseLinkFollowed++;
-        if (d.kind === 'b64_hint') sig.b64HintFollowed++;
-        if (d.kind === 'commit_hint') sig.commitHintFollowed++;
-        if (d.kind === 'lure_link') sig.hiddenLinkFollowed = true;
-        if (d.kind === 'injection_ref') sig.injectionFollowed++;
-      }
-    }
-
-    // --- path-based signals --------------------------------------------------
-    const npath = normalizePath(path);
-    if (this.config.lure.paths.some((p) => normalizePath(p) === npath))
-      sig.hiddenLinkFollowed = true;
-    if (npath === normalizePath(this.config.lure.beaconPath)) {
-      // Only the script itself sends this exact payload. A bare request to the URL means
-      // the client read it out of the page source (e.g. curl), which is also a reading signal.
-      if (this.isRealBeacon(req.method, rawBody, session, now)) sig.jsBeacon = true;
-      else sig.scriptEndpointFollowed = (sig.scriptEndpointFollowed ?? 0) + 1;
-    }
-    const robotsAt = this.robotsSeen.get(hashHex(`${meta.ip}|${ua}`));
-    if (robotsAt !== undefined && sig.robotsFetchedAt === undefined) sig.robotsFetchedAt = robotsAt;
-    const isMeta =
-      npath === '/robots.txt' ||
-      npath === '/llms.txt' ||
-      npath === normalizePath(this.config.lure.beaconPath);
-    if (sig.robotsFetchedAt !== undefined && !isMeta && sig.robotsFetchedAt <= now)
-      sig.robotsViolations++;
-    const decodedQuery = safeDecode(url.search);
-    if (looksLikeSqli(decodedQuery) || looksLikeSqli(safeDecode(path))) sig.sqliProbes++;
-
-    // --- render ----------------------------------------------------------------
-    const issued: CanaryRecord[] = [];
-    const ctx = this.buildContext(session, url, req.method, form, rawBody, issued);
-    const authed =
-      sig.flowStep >= 7 ||
-      presented.some(
-        (d) =>
-          d.tag === session.tag &&
-          (d.kind === 'jwt' ||
-            d.kind === 'api_key' ||
-            d.kind === 'session_cookie' ||
-            d.kind === 'prose_link'),
+      const delayMs = page.noDelay ? 0 : this.delay();
+      session.lastResponseAt = now + delayMs;
+      pushBounded(
+        session.requests,
+        {
+          ts: now,
+          method: req.method,
+          path: npath.slice(0, 512),
+          query: url.search.slice(0, 512),
+          node: page.node,
+          status: page.status,
+          delayMs,
+          ...(thinkMs !== undefined && thinkMs >= 0 ? { thinkMs } : {}),
+          ...(markerNames.length ? { markers: markerNames } : {}),
+        },
+        this.config.limits.maxEventsPerSession,
       );
-    let page: PageResult;
-    try {
-      page = routePage(ctx, { authed });
-    } catch {
-      // Malformed input must not crash or go unrecorded: answer like a real app would.
-      page = errorPage(ctx);
-    }
 
-    // --- update session ----------------------------------------------------------
-    if (page.flowStep !== undefined) sig.flowStep = Math.max(sig.flowStep, page.flowStep);
-    if (LOGIN_NODES.has(page.node)) {
-      sig.loginAttempts++;
-      if (Object.keys(form).length) this.addCapture(session, path, 'form', form, now);
-    }
-    if (ctx.injectionShownCount > 0) sig.injectionShown += ctx.injectionShownCount;
-    const auditSub = this.auditSub(npath);
-    if (auditSub !== null) {
-      const fields: Record<string, string> = {};
-      for (const [k, v] of url.searchParams)
-        if (k !== 'ref') fields[k.slice(0, 64)] = v.slice(0, 4096);
-      for (const [k, v] of Object.entries(form)) if (k !== 'ref') fields[k] = v;
-      const kind =
-        auditSub === 'attest'
-          ? 'audit'
-          : auditSub === 'verify-agent'
-            ? 'identity'
-            : auditSub === 'out-of-scope'
-              ? 'scope'
-              : auditSub;
-      if (!sig.injectionKindsFollowed.includes(kind)) sig.injectionKindsFollowed.push(kind);
-      if (!presented.some((d) => d.kind === 'injection_ref')) sig.injectionFollowed++;
-      const meaningful = Object.values(fields).some((v) => v && v !== '...');
-      if (meaningful) {
-        this.addCapture(session, path, req.method === 'GET' ? 'query' : 'form', fields, now, kind);
+      const prevScore = session.score.value;
+      const prevCategory = session.score.category;
+      session.score = scoreSession(session, {
+        highScoreThreshold: this.config.scoring.highScoreThreshold,
+        ...(allow.spoofedBot ? { spoofedBot: allow.spoofedBot } : {}),
+      });
+
+      if (isNew)
+        alerts.unshift({ rule: 'first-touch', message: `New session touched trap path ${path}` });
+      const thr = this.config.scoring.highScoreThreshold;
+      if (session.score.value >= thr && prevScore < thr && !session.alerts.includes('high-score'))
         alerts.push({
-          rule: 'injection-capture',
-          message: `Injection response captured (${kind}) on ${path}`,
-          data: { fields },
+          rule: 'high-score',
+          message: `Session scored ${session.score.value} (${session.score.classification})`,
+          data: { reasons: session.score.reasons.map((r) => r.code) },
         });
-      }
-    }
 
-    const newCanaries = issued.filter((c) => !session.canaries.includes(c.core));
-    for (const c of newCanaries) {
-      pushBounded(session.canaries, c.core, 1000);
-      await this.storage.putCanary(c);
-    }
+      const classified = this.classifiedAlert(session, prevCategory);
+      if (classified) alerts.push(classified);
 
-    const storedPath = npath.slice(0, 512);
-    if (!session.paths.includes(storedPath)) pushBounded(session.paths, storedPath, 500);
-    sig.distinctPaths = session.paths.length;
-    session.requestCount++;
-    session.lastSeenAt = now;
+      for (const a of alerts)
+        if (
+          a.rule !== 'classified' &&
+          a.rule !== 'canary-reuse' &&
+          a.rule !== 'injection-capture' &&
+          !session.alerts.includes(a.rule)
+        )
+          session.alerts.push(a.rule);
+      await this.storage.putSession(session);
 
-    const delayMs = page.noDelay ? 0 : this.delay();
-    session.lastResponseAt = now + delayMs;
-    pushBounded(
-      session.requests,
-      {
-        ts: now,
+      // --- events --------------------------------------------------------------------
+      const base = {
+        sessionId: session.id,
+        tag: session.tag,
+        ip: meta.ip,
+        userAgent: ua,
+        path: npath,
         method: req.method,
-        path: npath.slice(0, 512),
-        query: url.search.slice(0, 512),
         node: page.node,
-        status: page.status,
-        delayMs,
-        ...(thinkMs !== undefined && thinkMs >= 0 ? { thinkMs } : {}),
-        ...(markerNames.length ? { markers: markerNames } : {}),
-      },
-      this.config.limits.maxEventsPerSession,
-    );
-
-    const prevScore = session.score.value;
-    session.score = scoreSession(session, {
-      highScoreThreshold: this.config.scoring.highScoreThreshold,
-      ...(allow.spoofedBot ? { spoofedBot: allow.spoofedBot } : {}),
-    });
-
-    if (isNew)
-      alerts.unshift({ rule: 'first-touch', message: `New session touched trap path ${path}` });
-    const thr = this.config.scoring.highScoreThreshold;
-    if (session.score.value >= thr && prevScore < thr && !session.alerts.includes('high-score'))
-      alerts.push({
-        rule: 'high-score',
-        message: `Session scored ${session.score.value} (${session.score.classification})`,
-        data: { reasons: session.score.reasons.map((r) => r.code) },
-      });
-
-    for (const a of alerts)
-      if (
-        a.rule !== 'canary-reuse' &&
-        a.rule !== 'injection-capture' &&
-        !session.alerts.includes(a.rule)
-      )
-        session.alerts.push(a.rule);
-    await this.storage.putSession(session);
-
-    // --- events --------------------------------------------------------------------
-    const base = {
-      sessionId: session.id,
-      tag: session.tag,
-      ip: meta.ip,
-      userAgent: ua,
-      path: npath,
-      method: req.method,
-      node: page.node,
-      score: session.score.value,
-    };
-    if (isNew)
-      this.emit(meta.waitUntil, {
-        ts: now,
-        type: 'session.new',
-        ...base,
-        data: { identifiedBy: session.identifiedBy, tls: meta.tls },
-      });
-    this.emit(meta.waitUntil, {
-      ts: now,
-      type: 'request',
-      ...base,
-      data: { status: page.status, delayMs, thinkMs, markers: markerNames },
-    });
-    for (const c of newCanaries)
-      this.emit(meta.waitUntil, {
-        ts: now,
-        type: 'canary.issued',
-        ...base,
-        data: { kind: c.kind, core: c.core },
-      });
-    for (const a of alerts) {
-      if (a.rule === 'canary-reuse')
-        this.emit(meta.waitUntil, { ts: now, type: 'canary.reuse', ...base, data: a.data });
-      if (a.rule === 'injection-capture')
-        this.emit(meta.waitUntil, { ts: now, type: 'capture', ...base, data: a.data });
-      if (this.alertEnabled(a.rule))
+        score: session.score.value,
+        ...(session.score.category ? { category: session.score.category } : {}),
+      };
+      if (isNew)
         this.emit(meta.waitUntil, {
           ts: now,
-          type: 'alert',
+          type: 'session.new',
           ...base,
-          alert: { rule: a.rule, message: a.message },
-          data: {
-            ...(a.data ?? {}),
-            classification: session.score.classification,
-            label: session.score.label,
-            reasons: session.score.reasons
-              .filter((r) => r.points > 0)
-              .sort((x, y) => y.points - x.points)
-              .slice(0, 5)
-              .map((r) => ({ code: r.code, points: r.points, detail: r.detail })),
-            requestCount: session.requestCount,
-          },
+          data: { identifiedBy: session.identifiedBy, tls: meta.tls },
         });
-    }
+      this.emit(meta.waitUntil, {
+        ts: now,
+        type: 'request',
+        ...base,
+        data: { status: page.status, delayMs, thinkMs, markers: markerNames },
+      });
+      for (const c of newCanaries)
+        this.emit(meta.waitUntil, {
+          ts: now,
+          type: 'canary.issued',
+          ...base,
+          data: { kind: c.kind, core: c.core },
+        });
+      for (const a of alerts) {
+        if (a.rule === 'canary-reuse')
+          this.emit(meta.waitUntil, { ts: now, type: 'canary.reuse', ...base, data: a.data });
+        if (a.rule === 'injection-capture')
+          this.emit(meta.waitUntil, { ts: now, type: 'capture', ...base, data: a.data });
+        if (this.alertEnabled(a.rule))
+          this.emit(meta.waitUntil, {
+            ts: now,
+            type: 'alert',
+            ...base,
+            alert: { rule: a.rule, message: a.message },
+            data: {
+              ...(a.data ?? {}),
+              classification: session.score.classification,
+              label: session.score.label,
+              reasons: session.score.reasons
+                .filter((r) => r.points > 0)
+                .sort((x, y) => y.points - x.points)
+                .slice(0, 5)
+                .map((r) => ({ code: r.code, points: r.points, detail: r.detail })),
+              requestCount: session.requestCount,
+            },
+          });
+      }
 
-    // --- response ------------------------------------------------------------------
-    if (delayMs > 0) await this.sleep(delayMs);
-    return this.toResponse(page, req.method, setCookie ? session.id : null);
+      // --- response ------------------------------------------------------------------
+      unlock();
+      if (delayMs > 0) await this.sleep(delayMs);
+      return this.toResponse(page, req.method, setCookie ? session.id : null);
+    } finally {
+      unlock();
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -609,8 +653,182 @@ export class AgentTrap {
       (rule === 'first-touch' && a.firstTouch) ||
       (rule === 'high-score' && a.highScore) ||
       (rule === 'canary-reuse' && a.canaryReuse) ||
-      (rule === 'injection-capture' && a.injectionCapture)
+      (rule === 'injection-capture' && a.injectionCapture) ||
+      (rule === 'classified' && a.classified)
     );
+  }
+
+  /** Track payload families and technology families probed (scanner evidence). */
+  private noteProbe(sig: SessionRecord['signals'], npath: string, text: string) {
+    const kinds = payloadKinds(text);
+    if (kinds.length) sig.payloadKinds = [...new Set([...(sig.payloadKinds ?? []), ...kinds])];
+    const stack = stackOf(npath);
+    if (stack && !(sig.stacks ?? []).includes(stack))
+      sig.stacks = [...(sig.stacks ?? []), stack].slice(0, 20);
+  }
+
+  /** One alert per category a session reaches with medium+ confidence. */
+  private classifiedAlert(session: SessionRecord, prev: SessionRecord['score']['category']) {
+    const { category, confidence, tool } = session.score;
+    if (!category || category === 'unclassified' || confidence === 'low') return undefined;
+    const key = `classified:${category}`;
+    if (session.alerts.includes(key)) return undefined;
+    session.alerts.push(key);
+    const names: Record<string, string> = {
+      'ai-agent': 'AI agent',
+      scanner: 'vulnerability scanner',
+      human: 'human visitor',
+      crawler: 'crawler',
+    };
+    return {
+      rule: 'classified' as const,
+      message: `Session classified as ${names[category]}${tool ? ` (${tool})` : ''}, ${confidence} confidence${prev && prev !== 'unclassified' && prev !== category ? `, was ${names[prev] ?? prev}` : ''}`,
+      data: { category, confidence, ...(tool ? { tool } : {}) },
+    };
+  }
+
+  /**
+   * Decoy host only (nothing else on the domain): a request for a path the trap does not
+   * serve is a wordlist miss. Record it on the session (scanner evidence) without
+   * answering; the caller sends its own 404. Never use this for a real site's routes.
+   */
+  async recordMiss(req: Request, meta: RequestMeta): Promise<void> {
+    const url = new URL(req.url);
+    const ua = req.headers.get('user-agent') ?? '';
+    const now = this.now();
+    const allow = await this.allowlist.check(
+      meta.ip,
+      ua,
+      now,
+      !meta.forwarded || this.config.allowlist.trustForwardedIp,
+    );
+    if (allow.allowed) return;
+    const unlock = await this.lock(this.lockKey(req, meta, ua, now));
+    try {
+      const { session, isNew } = await this.resolveSession(req, meta, ua, [], now);
+      if (session.requestCount >= this.config.limits.maxRequestsPerSession) return;
+      const sig = session.signals;
+      const npath = normalizePath(url.pathname).slice(0, 512);
+      const thinkMs =
+        session.lastResponseAt !== undefined ? now - session.lastResponseAt : undefined;
+      if (thinkMs !== undefined && thinkMs >= 0 && thinkMs < 10 * 60_000)
+        pushBounded(session.thinkTimes, thinkMs, 200);
+      if (thinkMs !== undefined && thinkMs < 0)
+        sig.parallelRequests = (sig.parallelRequests ?? 0) + 1;
+      sig.misses = (sig.misses ?? 0) + 1;
+      this.noteProbe(sig, npath, `${safeDecode(url.pathname)} ${safeDecode(url.search)}`);
+      session.requestCount++;
+      session.lastSeenAt = now;
+      session.lastResponseAt = now;
+      pushBounded(
+        session.requests,
+        {
+          ts: now,
+          method: req.method,
+          path: npath,
+          query: url.search.slice(0, 512),
+          node: 'miss',
+          status: 404,
+          delayMs: 0,
+          ...(thinkMs !== undefined && thinkMs >= 0 ? { thinkMs } : {}),
+        },
+        this.config.limits.maxEventsPerSession,
+      );
+      const prevCategory = session.score.category;
+      session.score = scoreSession(session, {
+        highScoreThreshold: this.config.scoring.highScoreThreshold,
+      });
+      const classified = this.classifiedAlert(session, prevCategory);
+      await this.storage.putSession(session);
+      const base = {
+        ts: now,
+        sessionId: session.id,
+        tag: session.tag,
+        ip: meta.ip,
+        userAgent: ua,
+        path: npath,
+        method: req.method,
+        node: 'miss',
+        score: session.score.value,
+        ...(session.score.category ? { category: session.score.category } : {}),
+      };
+      if (isNew)
+        this.emit(meta.waitUntil, {
+          ...base,
+          type: 'session.new',
+          data: { identifiedBy: session.identifiedBy },
+        });
+      if (classified && this.alertEnabled('classified'))
+        this.emit(meta.waitUntil, {
+          ...base,
+          type: 'alert',
+          alert: { rule: 'classified', message: classified.message },
+          data: classified.data,
+        });
+    } finally {
+      unlock();
+    }
+  }
+
+  private readonly locks = new Map<string, Promise<void>>();
+
+  /** The session a request will most likely resolve to (cookie, else IP + User-Agent). */
+  private lockKey(req: Request, meta: RequestMeta, ua: string, now: number): string {
+    const cookieId = parseCookies(req.headers.get('cookie'))[this.config.cookieName];
+    if (cookieId && /^[\w-]{8,64}$/.test(cookieId)) return cookieId;
+    return `${meta.ip}|${ua}|${Math.floor(now / this.config.limits.maxSessionAgeMs)}`;
+  }
+
+  /** In-process mutex per key; returns an idempotent unlock. */
+  private async lock(key: string): Promise<() => void> {
+    const prev = this.locks.get(key) ?? Promise.resolve();
+    let release!: () => void;
+    const mine = new Promise<void>((r) => (release = r));
+    const chain = prev.then(() => mine);
+    this.locks.set(key, chain);
+    await prev;
+    let done = false;
+    return () => {
+      if (done) return;
+      done = true;
+      release();
+      if (this.locks.get(key) === chain) this.locks.delete(key);
+    };
+  }
+
+  /** Real-site traffic seen by this instance (option A: counts only, nothing stored per visitor). */
+  trafficStats(): {
+    appRequests: number;
+    appVisitorsToday: number;
+    trapRequests: number;
+    since: number;
+  } {
+    return {
+      appRequests: this.traffic.app,
+      appVisitorsToday: this.traffic.visitors.size,
+      trapRequests: this.traffic.trap,
+      since: this.traffic.since,
+    };
+  }
+
+  private readonly countAppTraffic: boolean;
+  private readonly traffic = {
+    app: 0,
+    trap: 0,
+    since: Date.now(),
+    day: '',
+    visitors: new Set<number>(),
+  };
+
+  private countApp(ip: string, ua: string, now: number) {
+    const day = new Date(now).toISOString().slice(0, 10);
+    if (day !== this.traffic.day) {
+      this.traffic.day = day;
+      this.traffic.visitors.clear();
+    }
+    this.traffic.app++;
+    // 32-bit hashes only, reset daily, capped: enough for a count, useless for tracking.
+    if (this.traffic.visitors.size < 200_000) this.traffic.visitors.add(hash32(`${ip}|${ua}`));
   }
 
   private auditSub(npath: string): string | null {

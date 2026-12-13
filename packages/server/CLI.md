@@ -7,7 +7,8 @@ code runs the Docker image `ghcr.io/iam1980/agent-trap`. Requires Node ≥ 22.13
 
 ```bash
 npx agent-trap init                              # set up Next.js / Express / Docker in this project
-npx agent-trap simulate http://localhost:3000    # fake AI agent → prints the score it got
+npx agent-trap simulate http://localhost:3000    # fake AI agent → how it was classified
+npx agent-trap simulate http://localhost:3000 --as scanner   # or --as human
 npx agent-trap serve --config agent-trap.config.yaml
 npx agent-trap snippet nginx --app-url http://localhost:3000 > agent-trap.locations.conf
 npx agent-trap canary check 'AKIA...'            # which session was given this credential?

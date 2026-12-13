@@ -7,6 +7,8 @@ export interface SinkFilter {
   rules?: AlertRule[];
   /** Only events whose session score is at least this. */
   minScore?: number;
+  /** For "classified" alerts: which categories (ai-agent, scanner, human, crawler). */
+  categories?: string[];
 }
 
 export interface BaseSinkOptions extends SinkFilter {
@@ -21,16 +23,24 @@ export interface BaseSinkOptions extends SinkFilter {
   onError?: (err: unknown) => void;
 }
 
-/** Chat sinks: alerts only, and not first-touch (too noisy on a busy site). */
+/**
+ * Chat sinks: alerts only, not first-touch (too noisy on a busy site), and
+ * "classified" only for AI agents (scanners hit every public site all day).
+ */
 export const CHAT_DEFAULTS: SinkFilter = {
   types: ['alert'],
-  rules: ['high-score', 'canary-reuse', 'injection-capture'],
+  rules: ['high-score', 'canary-reuse', 'injection-capture', 'classified'],
+  categories: ['ai-agent'],
 };
 
 export function matches(e: TrapEvent, f: SinkFilter): boolean {
   if (f.types && !f.types.includes(e.type)) return false;
   if (f.rules && e.type === 'alert' && e.alert && !f.rules.includes(e.alert.rule)) return false;
   if (f.minScore !== undefined && (e.score ?? 0) < f.minScore) return false;
+  if (f.categories && e.alert?.rule === 'classified') {
+    const cat = (e.data as { category?: string } | undefined)?.category ?? e.category;
+    if (!cat || !f.categories.includes(cat)) return false;
+  }
   return true;
 }
 
@@ -104,6 +114,7 @@ export const RULE_TITLES: Record<string, string> = {
   'high-score': 'Likely AI agent detected',
   'canary-reuse': 'Canary credential used',
   'injection-capture': 'Agent answered an injected prompt',
+  classified: 'Visitor classified',
 };
 
 export function title(e: TrapEvent): string {
@@ -125,7 +136,24 @@ export function summarize(e: TrapEvent, dashboardUrl?: string, suppressed = 0): 
     classification?: string;
     reasons?: { detail: string; points: number }[];
   };
+  const cd = e.data as { category?: string; confidence?: string; tool?: string } | undefined;
+  const NAMES: Record<string, string> = {
+    'ai-agent': 'AI agent',
+    scanner: 'Vulnerability scanner',
+    human: 'Human visitor',
+    crawler: 'Crawler',
+    unclassified: 'Unclassified',
+  };
+  const cat = cd?.category ?? e.category;
   const fields: [string, string][] = [
+    ...(cat
+      ? ([
+          [
+            'Category',
+            `${NAMES[cat] ?? cat}${cd?.tool ? ` — ${cd.tool}` : ''}${cd?.confidence ? ` (${cd.confidence} confidence)` : ''}`,
+          ],
+        ] as [string, string][])
+      : []),
     ['Score', `${e.score ?? 0}${d.classification ? ` (${d.classification})` : ''}`],
     ['Client', e.ip],
     ['Path', `${e.method ?? ''} ${e.path ?? ''}`.trim()],

@@ -324,3 +324,37 @@ describe('security review regressions (node sinks)', () => {
     sock.close();
   });
 });
+
+describe('classified alerts', () => {
+  const classified = (category: string, tool?: string) =>
+    alert({
+      alert: { rule: 'classified', message: `Session classified as ${category}` },
+      category: category as never,
+      data: { category, confidence: 'high', ...(tool ? { tool } : {}) },
+    });
+
+  it('chat sinks deliver "classified" for AI agents only by default', async () => {
+    const s = slackSink({ url: `${base}/slack` });
+    await s.emit(classified('scanner', 'Nuclei'));
+    await s.emit(classified('human'));
+    expect(hits).toHaveLength(0);
+    await s.emit(classified('ai-agent'));
+    expect(hits).toHaveLength(1);
+    expect(JSON.parse(hits[0]!.body).text).toContain('AI agent');
+  });
+
+  it('categories are configurable, e.g. scanners too, and the tool is shown', async () => {
+    await slackSink({ url: `${base}/slack`, categories: ['ai-agent', 'scanner'] }).emit(
+      classified('scanner', 'Nuclei'),
+    );
+    expect(JSON.parse(hits[0]!.body).text).toContain(
+      'Vulnerability scanner — Nuclei (high confidence)',
+    );
+    expect(
+      specsFromEnv({
+        AGENT_TRAP_SLACK_WEBHOOK_URL: 'https://hooks.slack.com/x',
+        AGENT_TRAP_ALERT_CATEGORIES: 'scanner,ai-agent',
+      })[0],
+    ).toMatchObject({ categories: ['scanner', 'ai-agent'] });
+  });
+});

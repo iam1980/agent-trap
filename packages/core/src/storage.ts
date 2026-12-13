@@ -31,6 +31,9 @@ export function summarize(s: SessionRecord): SessionSummary {
     score: s.score.value,
     label: s.score.label,
     classification: s.score.classification,
+    category: s.score.category ?? 'unclassified',
+    confidence: s.score.confidence ?? 'low',
+    ...(s.score.tool ? { tool: s.score.tool } : {}),
   };
 }
 

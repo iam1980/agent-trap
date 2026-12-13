@@ -63,3 +63,11 @@ export { Metrics } from './admin/metrics.js';
 export { DASHBOARD_HEADERS, dashboardAsset } from './admin/assets.js';
 export { bootstrap } from './bootstrap.js';
 export type { Bootstrapped, BootstrapOptions } from './bootstrap.js';
+export {
+  classifySession,
+  legacyClassification,
+  payloadKinds,
+  stackOf,
+  CATEGORIES,
+} from './classify.js';
+export type { Classification5, Confidence, CategoryReason } from './classify.js';

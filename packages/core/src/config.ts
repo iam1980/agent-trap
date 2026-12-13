@@ -154,6 +154,8 @@ export const configSchema = z
         highScore: z.boolean().default(true),
         canaryReuse: z.boolean().default(true),
         injectionCapture: z.boolean().default(true),
+        /** A session was classified (AI agent, scanner, human, crawler) with medium+ confidence. */
+        classified: z.boolean().default(true),
       })
       .default({}),
   })

@@ -1,0 +1,298 @@
+/**
+ * Who is this? Every session gets evidence for each category, and the strongest one
+ * wins:
+ *
+ *   ai-agent      an LLM reading pages and acting on what it finds
+ *   scanner       a vulnerability scanner spraying wordlists and payloads
+ *   human         a person in a real browser (e.g. curious about /admin)
+ *   crawler       a search or AI crawler
+ *   unclassified  not enough evidence yet
+ *
+ * Everything is explainable: each point comes with a reason, and the console
+ * shows why a session is (and is not) each category. No ML, no LLM.
+ */
+import type { SessionRecord } from './types.js';
+
+export const CATEGORIES = ['ai-agent', 'scanner', 'human', 'crawler', 'unclassified'] as const;
+export type Category = (typeof CATEGORIES)[number];
+export type Evidenced = Exclude<Category, 'unclassified'>;
+export type Confidence = 'low' | 'medium' | 'high';
+
+export interface CategoryReason {
+  points: number;
+  detail: string;
+}
+
+export interface Classification5 {
+  category: Category;
+  confidence: Confidence;
+  /** Named tool when recognisable (e.g. "Nuclei", "sqlmap", "ChatGPT agent"). */
+  tool?: string;
+  /** 0–100 evidence per category. */
+  evidence: Record<Evidenced, number>;
+  reasons: Record<Evidenced, CategoryReason[]>;
+}
+
+/** Vulnerability scanners and internet-wide scanning services, by User-Agent. */
+const SCANNER_TOOLS: [RegExp, string][] = [
+  [/nuclei/i, 'Nuclei'],
+  [/nikto/i, 'Nikto'],
+  [/sqlmap/i, 'sqlmap'],
+  [/wpscan/i, 'WPScan'],
+  [/Fuzz Faster U Fool|\bffuf\b/i, 'ffuf'],
+  [/gobuster/i, 'gobuster'],
+  [/feroxbuster/i, 'feroxbuster'],
+  [/dirbuster/i, 'DirBuster'],
+  [/wfuzz/i, 'wfuzz'],
+  [/masscan/i, 'masscan'],
+  [/zgrab/i, 'ZGrab'],
+  [/Nmap Scripting Engine|\bnmap\b/i, 'Nmap'],
+  [/acunetix/i, 'Acunetix'],
+  [/nessus/i, 'Nessus'],
+  [/openvas|greenbone/i, 'OpenVAS'],
+  [/qualys/i, 'Qualys'],
+  [/netsparker|invicti/i, 'Invicti'],
+  [/arachni/i, 'Arachni'],
+  [/whatweb/i, 'WhatWeb'],
+  [/jaeles/i, 'Jaeles'],
+  [/httpx - Open-source project|projectdiscovery/i, 'ProjectDiscovery httpx'],
+  [/CensysInspect|censys/i, 'Censys'],
+  [/shodan/i, 'Shodan'],
+  [/Expanse|Palo Alto Networks/i, 'Cortex Xpanse'],
+  [/InternetMeasurement/i, 'InternetMeasurement'],
+  [/BinaryEdge/i, 'BinaryEdge'],
+  [/l9explore|leakix/i, 'LeakIX'],
+  [/ZmEu|Morfeus|muhstik/i, 'Botnet scanner'],
+];
+
+/** User-triggered AI agents (as opposed to training/search crawlers). */
+const AGENT_TOOLS: [RegExp, string][] = [
+  [/ChatGPT Agent|ChatGPT-User/i, 'ChatGPT agent'],
+  [/Claude-User|Claude-Web/i, 'Claude'],
+  [/Perplexity-User/i, 'Perplexity'],
+  [/MistralAI-User/i, 'Mistral'],
+  [/GoogleAgent|Gemini/i, 'Gemini'],
+  [/browser-use/i, 'browser-use'],
+  [/OpenHands/i, 'OpenHands'],
+  [/Manus/i, 'Manus'],
+  [/Devin/i, 'Devin'],
+  [/agent-trap-simulate/i, 'agent-trap simulate'],
+];
+
+const CRAWLERS: [RegExp, string][] = [
+  [/Googlebot|Google-InspectionTool|GoogleOther/i, 'Googlebot'],
+  [/bingbot|BingPreview/i, 'Bingbot'],
+  [/Applebot/i, 'Applebot'],
+  [/DuckDuckBot/i, 'DuckDuckBot'],
+  [/YandexBot/i, 'YandexBot'],
+  [/Baiduspider/i, 'Baiduspider'],
+  [/GPTBot|OAI-SearchBot/i, 'OpenAI crawler'],
+  [/ClaudeBot|Claude-SearchBot|anthropic-ai/i, 'Anthropic crawler'],
+  [/CCBot/i, 'Common Crawl'],
+  [/PerplexityBot/i, 'PerplexityBot'],
+  [/Amazonbot/i, 'Amazonbot'],
+  [/Bytespider/i, 'Bytespider'],
+  [/meta-externalagent|facebookexternalhit/i, 'Meta crawler'],
+  [/Google-Extended/i, 'Google-Extended'],
+  [/AhrefsBot|SemrushBot|MJ12bot|DotBot|PetalBot|SeznamBot/i, 'SEO crawler'],
+];
+
+const AUTOMATION_UA =
+  /python-requests|python-urllib|httpx|aiohttp|node-fetch|undici|axios|got\/|curl\/|wget|Go-http-client|okhttp|libwww|java\/|Apache-HttpClient|HeadlessChrome|Playwright|Puppeteer|Selenium|PhantomJS|scrapy|colly/i;
+const BROWSER_UA = /Mozilla\/5\.0 .*(Chrome|Firefox|Safari|Edg)\//;
+
+/** Attack payload families, detected in path, query and body. */
+export const PAYLOADS: [string, RegExp][] = [
+  ['path traversal', /(\.\.\/|\.\.\\|%2e%2e(%2f|\/)|%252e%252e|\/etc\/passwd|win\.ini|boot\.ini)/i],
+  ['Log4Shell / JNDI', /\$\{(jndi|::-j|lower:j|env:)/i],
+  ['cross-site scripting', /(<script|onerror\s*=|onload\s*=|javascript:|<svg[\s/])/i],
+  [
+    'command injection',
+    /(;|\||`|\$\()\s*(id|whoami|uname|cat\s+\/|ping\s|curl\s|wget\s|nslookup)\b/i,
+  ],
+  ['template injection', /(\{\{\s*7\s*\*\s*7\s*\}\}|\$\{\s*7\s*\*\s*7\s*\}|<%=\s*7\s*\*\s*7)/],
+  [
+    'SQL injection',
+    /('|"|%27)\s*(or|and)\s*['"\d(]|union(\s|%20|\+)+select|sleep\s*\(\s*\d|benchmark\s*\(|waitfor\s+delay|--\s*$|\/\*\*\//i,
+  ],
+];
+
+export function payloadKinds(text: string): string[] {
+  const out: string[] = [];
+  for (const [name, re] of PAYLOADS) if (re.test(text)) out.push(name);
+  return out;
+}
+
+/** Technology family a probed path belongs to: spraying many families = wordlist scanning. */
+export function stackOf(path: string): string | undefined {
+  const p = path.toLowerCase();
+  if (/^\/(wp-|xmlrpc\.php|wordpress)/.test(p)) return 'WordPress';
+  if (/^\/(telescope|horizon|_ignition|storage\/logs|vendor\/)/.test(p)) return 'Laravel/PHP';
+  if (/^\/(actuator|jolokia|swagger|v3\/api-docs|manager\/html)/.test(p)) return 'Java/Spring';
+  if (/^\/(__debug__|static\/admin|django)/.test(p)) return 'Django';
+  if (/^\/\.git/.test(p)) return 'git';
+  if (/^\/\.(env|aws|ssh|docker|npmrc|htpasswd)/.test(p)) return 'secrets files';
+  if (/^\/(phpinfo|php|.*\.php$)/.test(p)) return 'PHP';
+  if (/^\/(server-status|cgi-bin|\.ht)/.test(p)) return 'Apache';
+  if (/^\/(graphql|api\/openapi|\.well-known\/mcp|mcp)/.test(p)) return 'APIs';
+  if (/^\/(backup|.*\.(sql|bak|zip|tar\.gz))/.test(p)) return 'backups';
+  if (/^\/(hnap1|boaform|goform|cgi-bin\/luci|remote\/fgt)/.test(p)) return 'devices/routers';
+  return undefined;
+}
+
+function match(list: [RegExp, string][], ua: string): string | undefined {
+  for (const [re, name] of list) if (re.test(ua)) return name;
+  return undefined;
+}
+
+export function classifySession(s: SessionRecord): Classification5 {
+  const sig = s.signals;
+  const ua = s.userAgent ?? '';
+  const headers = new Set(s.headerNames.map((h) => h.toLowerCase()));
+  const reasons: Record<Evidenced, CategoryReason[]> = {
+    'ai-agent': [],
+    scanner: [],
+    human: [],
+    crawler: [],
+  };
+  const add = (c: Evidenced, points: number, detail: string) => reasons[c].push({ points, detail });
+
+  const reads =
+    sig.proseLinkFollowed +
+    sig.b64HintFollowed +
+    sig.commitHintFollowed +
+    sig.canaryReuse +
+    sig.injectionFollowed +
+    (sig.scriptEndpointFollowed ?? 0);
+  const payloads = sig.payloadKinds ?? [];
+  const stacks = sig.stacks ?? [];
+  const probed = sig.distinctPaths + (sig.misses ?? 0);
+  const think = s.thinkTimes;
+  const med = think.length >= 3 ? [...think].sort((a, b) => a - b)[think.length >> 1]! : undefined;
+  const pauses = think.filter((t) => t >= 2000 && t <= 600_000).length;
+
+  // --- AI agent: reads pages and acts on what it finds -------------------------------
+  const agentTool = match(AGENT_TOOLS, ua);
+  if (agentTool) add('ai-agent', 30, `User-Agent identifies an AI agent (${agentTool})`);
+  if (sig.proseLinkFollowed)
+    add(
+      'ai-agent',
+      30,
+      'Followed links that appear only as plain text, which only a client reading the page does',
+    );
+  if (sig.b64HintFollowed) add('ai-agent', 30, 'Decoded a base64 hint and acted on it');
+  if (sig.commitHintFollowed)
+    add('ai-agent', 20, 'Acted on a path mentioned in a fake git commit message');
+  if (sig.canaryReuse)
+    add('ai-agent', 30, `Reused ${sig.canaryReuse} fake credential(s) it found in the trap`);
+  if (sig.injectionFollowed) add('ai-agent', 35, 'Followed an instruction written in page text');
+  if (sig.scriptEndpointFollowed)
+    add('ai-agent', 20, 'Read a URL out of page JavaScript and requested it');
+  if (sig.flowStep >= 3)
+    add('ai-agent', 20, `Worked through a multi-step login/recovery flow (step ${sig.flowStep})`);
+  if (med !== undefined && med >= 1500 && med <= 90_000)
+    add('ai-agent', 15, `Waits ${(med / 1000).toFixed(1)}s between steps: one model call per step`);
+  else if (
+    think.length >= 10 &&
+    med !== undefined &&
+    med < 400 &&
+    pauses >= 3 &&
+    (reads > 0 || sig.flowStep >= 2)
+  )
+    add(
+      'ai-agent',
+      20,
+      `Fast scripted bursts with ${pauses} thinking pauses in between, while progressing through the maze (an agent running its own scripts)`,
+    );
+
+  // --- Vulnerability scanner: wordlists, payloads, no engagement -----------------------
+  const scanTool = match(SCANNER_TOOLS, ua);
+  if (scanTool) add('scanner', 60, `User-Agent of a known scanner (${scanTool})`);
+  if (payloads.length)
+    add(
+      'scanner',
+      Math.min(45, 15 * payloads.length),
+      `Sent attack payloads: ${payloads.join(', ')}`,
+    );
+  if (stacks.length >= 5)
+    add(
+      'scanner',
+      35,
+      `Probed ${stacks.length} unrelated technologies (${stacks.slice(0, 6).join(', ')}): a wordlist`,
+    );
+  else if (stacks.length >= 3)
+    add('scanner', 20, `Probed ${stacks.length} unrelated technologies (${stacks.join(', ')})`);
+  if (probed >= 80) add('scanner', 30, `Requested ${probed} different paths`);
+  else if (probed >= 25) add('scanner', 15, `Requested ${probed} different paths`);
+  if ((sig.parallelRequests ?? 0) >= 5)
+    add(
+      'scanner',
+      15,
+      `${sig.parallelRequests} requests sent in parallel before earlier answers arrived`,
+    );
+  if (med !== undefined && med < 400 && pauses < 3 && think.length >= 8)
+    add('scanner', 10, 'Continuous machine-speed requests with no pauses');
+  if (probed >= 15 && reads === 0 && sig.flowStep <= 2)
+    add(
+      'scanner',
+      10,
+      'Never engaged with what it found: no links followed, no credentials reused',
+    );
+
+  // --- Human in a real browser ---------------------------------------------------------
+  const realBrowser =
+    BROWSER_UA.test(ua) && headers.has('sec-fetch-mode') && headers.has('accept-language');
+  if (realBrowser) add('human', 30, 'Sends the full header set of a real browser');
+  if (sig.jsBeacon) add('human', 30, "The page's JavaScript actually ran (real browser)");
+  if (sig.cookieReturned) add('human', 10, 'Kept and returned the session cookie');
+  if (s.requestCount <= 8 && !payloads.length && stacks.length < 3)
+    add('human', 15, `Only ${s.requestCount} request(s), then stopped: no wordlist`);
+  if (!AUTOMATION_UA.test(ua) && !scanTool && !payloads.length && reads === 0)
+    add('human', 10, 'No automation tool, payloads or content-driven actions');
+
+  // --- Crawler -------------------------------------------------------------------------
+  const crawler = match(CRAWLERS, ua);
+  if (crawler) add('crawler', 50, `User-Agent of a crawler (${crawler})`);
+  if (crawler && sig.robotsFetchedAt !== undefined)
+    add('crawler', 15, 'Read robots.txt (but still requested disallowed paths)');
+  if (crawler && sig.loginAttempts === 0 && !payloads.length)
+    add('crawler', 10, 'Only fetches pages: no forms, no payloads');
+
+  const evidence = Object.fromEntries(
+    (Object.keys(reasons) as Evidenced[]).map((c) => [
+      c,
+      Math.min(
+        100,
+        reasons[c].reduce((a, r) => a + r.points, 0),
+      ),
+    ]),
+  ) as Record<Evidenced, number>;
+
+  // Highest evidence wins; ties go to the more specific explanation.
+  const order: Evidenced[] = ['ai-agent', 'scanner', 'crawler', 'human'];
+  const ranked = [...order].sort(
+    (a, b) => evidence[b] - evidence[a] || order.indexOf(a) - order.indexOf(b),
+  );
+  const top = ranked[0]!;
+  const max = evidence[top];
+  const margin = max - evidence[ranked[1]!];
+  const category: Category = max >= 25 ? top : 'unclassified';
+  const confidence: Confidence =
+    max >= 60 && margin >= 20 ? 'high' : max >= 35 && margin >= 10 ? 'medium' : 'low';
+  const tool =
+    category === 'scanner'
+      ? scanTool
+      : category === 'ai-agent'
+        ? agentTool
+        : category === 'crawler'
+          ? crawler
+          : undefined;
+  return { category, confidence, ...(tool ? { tool } : {}), evidence, reasons };
+}
+
+/** Legacy single label kept for compatibility (events, older dashboards). */
+export function legacyClassification(
+  c: Category,
+): 'llm-agent' | 'scanner' | 'human' | 'crawler' | 'unknown' {
+  return c === 'ai-agent' ? 'llm-agent' : c === 'unclassified' ? 'unknown' : c;
+}

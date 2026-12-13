@@ -2,7 +2,8 @@
  * Explainable "likely LLM agent" score. No ML: each signal contributes fixed
  * points with a human-readable reason. Total is capped at 100.
  */
-import type { Classification, Score, ScoreReason, SessionRecord } from './types.js';
+import { classifySession, legacyClassification } from './classify.js';
+import type { Score, ScoreReason, SessionRecord } from './types.js';
 
 const AUTOMATION_UA =
   /python-requests|python-urllib|httpx|aiohttp|node-fetch|undici|axios|got\/|curl\/|wget|Go-http-client|okhttp|libwww|java\/|Apache-HttpClient|HeadlessChrome|Playwright|Puppeteer|Selenium|PhantomJS|scrapy|colly/i;
@@ -140,7 +141,18 @@ export function scoreSession(s: SessionRecord, opts: ScoringOptions): Score {
       : value >= 40
         ? 'suspicious-automation'
         : 'low';
-  return { value, label, classification: classify(s, rhythm.kind, value), reasons };
+  const c = classifySession(s);
+  return {
+    value,
+    label,
+    classification: legacyClassification(c.category),
+    reasons,
+    category: c.category,
+    confidence: c.confidence,
+    ...(c.tool ? { tool: c.tool } : {}),
+    evidence: c.evidence,
+    categoryReasons: c.reasons,
+  };
 }
 
 export interface Rhythm {
@@ -168,22 +180,4 @@ export function timingRhythm(think: readonly number[]): Rhythm {
     return { kind: scripted ? 'scripted' : 'burst', median: med, cv, pauses };
   }
   return { kind: 'none', median: med, cv, pauses };
-}
-
-function classify(s: SessionRecord, rhythm: Rhythm['kind'], value: number): Classification {
-  const sig = s.signals;
-  const reads =
-    sig.proseLinkFollowed +
-    sig.b64HintFollowed +
-    sig.injectionFollowed +
-    sig.canaryReuse +
-    sig.commitHintFollowed +
-    (sig.scriptEndpointFollowed ?? 0);
-  if (reads > 0 || ((rhythm === 'llm' || rhythm === 'scripted') && sig.flowStep >= 2))
-    return 'llm-agent';
-  if (sig.jsBeacon) return 'browser-automation';
-  if (rhythm === 'burst' && sig.distinctPaths >= 10) return 'scanner';
-  if (AI_AGENT_UA.test(s.userAgent)) return value >= 40 ? 'llm-agent' : 'crawler';
-  if (sig.robotsFetchedAt !== undefined && sig.flowStep === 0) return 'crawler';
-  return 'unknown';
 }

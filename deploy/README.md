@@ -107,7 +107,7 @@ AGENT_TRAP_EVENTS_FILE=/data/events.jsonl
 AGENT_TRAP_DASHBOARD_URL=https://agent-trap-admin.internal    # adds links to chat alerts
 ```
 
-Alert rules are `first-touch`, `high-score`, `canary-reuse` and `injection-capture`. Chat channels
+Alert rules are `first-touch`, `high-score`, `canary-reuse`, `injection-capture` and `classified` (AI agent, scanner, human or crawler, with the tool when known). Chat channels only get `classified` for AI agents unless you set `AGENT_TRAP_ALERT_CATEGORIES=ai-agent,scanner`. Chat channels
 skip `first-touch` by default. Details: [`packages/sinks`](../packages/sinks/README.md).
 
 ## Dashboard

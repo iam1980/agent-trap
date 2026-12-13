@@ -51,6 +51,7 @@ function pick(o: BaseSinkOptions): BaseSinkOptions {
   if (o.types) out.types = o.types;
   if (o.rules) out.rules = o.rules;
   if (o.minScore !== undefined) out.minScore = o.minScore;
+  if (o.categories) out.categories = o.categories;
   return out;
 }
 

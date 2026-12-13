@@ -18,7 +18,8 @@ docker run -d --name agent-trap -p 8080:8080 -p 127.0.0.1:9090:9090 \
 
 **See it:** `docker logs agent-trap` prints the dashboard address (http://localhost:9090) and its
 password.
-**Test it:** this sends a fake AI agent through the trap and prints the score it got:
+**Test it:** this sends a fake AI agent through the trap and prints how it was classified (add
+`--as scanner` or `--as human` to try the others):
 
 ```bash
 docker exec agent-trap /nodejs/bin/node /app/agent-trap.mjs simulate http://localhost:8080
@@ -29,6 +30,63 @@ port 8080 and every visitor is a suspect. To protect an existing site instead, p
 option [below](#which-install-is-right-for-you).
 
 > Work in progress: expect rough edges. The Docker image and the npm packages are published.
+
+---
+
+## The management console: who is knocking?
+
+Every visitor that touches the trap is sorted into **AI agent**, **vulnerability scanner**,
+**human visitor** or **crawler**. Each one gets a confidence level, the tool when it can be named
+(Nuclei, sqlmap, ChatGPT agent…) and the reasons behind the verdict. Real-site traffic is counted,
+not stored.
+
+![agent-trap management console: visitors split into AI agents, vulnerability scanners, human visitors, crawlers and unclassified, with a 14-day timeline and the latest sessions](docs/screenshots/console-overview.png)
+
+Open any visitor to see why it was classified the way it was, and why it isn't one of the other
+categories:
+
+![Session detail for an AI agent (ChatGPT agent, high confidence): followed text-only links, reused a fake credential, worked through a multi-step login, waited 6.9 s between steps](docs/screenshots/console-ai-agent.png)
+
+![Session detail for a vulnerability scanner (Nuclei, high confidence): attack payloads, ten unrelated technologies probed, 46 paths, machine-speed requests, no engagement](docs/screenshots/console-scanner.png)
+
+<sub>Screenshots show simulated traffic: `agent-trap simulate --as agent | scanner | human` produces
+each kind of visitor, so you can see the classification on your own install.</sub>
+
+## Why agent-trap?
+
+AI agents now run reconnaissance and exploitation on their own. They read pages, follow leads,
+try the credentials they find and chain steps together. Classic honeypots and crawler tarpits
+were not built for that. agent-trap was:
+
+- **Built for agentic attackers, at the web layer.** It serves what agents look for: admin
+  panels, `.env` files, git history, API specs, GraphQL, MCP manifests.
+- **Tells AI agents, vulnerability scanners and humans apart**, with the reasons shown, so the
+  signal isn't drowned in scanner noise.
+- **Attributes the attacker.** Every visitor gets its own signed fake credentials. When one is
+  used again, even from a new IP or against your real API, you know whose it was.
+- **Makes the attacker pay.** An endless maze that always looks like progress burns the agent's
+  tokens and time. Nothing on your side calls an LLM, so it costs you about as much as serving a
+  static file.
+- **Doesn't rely on prompt injection.** Detection is behavioural, so it works on models that
+  ignore injected instructions. The injection layer is an optional extra.
+- **Safe to drop into a real site.** It never traps your real routes and never shows humans
+  anything. On any error it gets out of the way.
+- **Strictly defensive.** It never runs anything on the attacker's machine.
+- **One command or one line to install:** Docker, Express, Next.js or Cloudflare Workers.
+
+### How it compares
+
+| Project                                                                                           | What it focuses on                                                                        | What agent-trap adds                                                                                            |
+| ------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| [Nepenthes](https://zadzmo.org/code/nepenthes/), [iocaine](https://iocaine.madhouse-project.org/) | Tarpits that feed endless pages to AI _training crawlers_                                 | Targets _attackers_: interactive fake admin/login flows, canary credentials, attribution, classification        |
+| [Cloudflare AI Labyrinth](https://blog.cloudflare.com/ai-labyrinth/)                              | A Cloudflare feature that sends unauthorised crawlers into AI-generated decoy pages       | Open source and self-hosted, aimed at agentic attackers. It also runs _on_ Cloudflare as a Worker.              |
+| [Beelzebub](https://github.com/mariocandela/beelzebub)                                            | A honeypot framework for SSH/HTTP/TCP/MCP, with optional LLM-generated responses          | Drop-in for an existing website, no LLM calls on your side, per-visitor canaries                                |
+| [LLM Agent Honeypot](https://arxiv.org/abs/2410.13919) (Palisade Research)                        | Research: an SSH honeypot that detects AI hacking agents with prompt injection and timing | Web layer, works without prompt injection, ready to deploy                                                      |
+| HoneyMCP, Oubliette                                                                               | Honeypot MCP servers                                                                      | Covers the whole web surface (a fake MCP manifest included)                                                     |
+| Sundew, Drosera                                                                                   | Other open-source AI-agent honeypots (personas, time-wasting mazes)                       | Middleware/proxy/Worker install on your real site, scanner-vs-human-vs-agent classification, canary attribution |
+| [ArtexPot](https://github.com/NebuSec/ArtexPot)                                                   | Honeypots aimed at ARTEX that run code inside the attacking agent's container             | Strictly defensive: agent-trap never executes anything on the attacker's side                                   |
+| [Thinkst Canarytokens](https://canarytokens.org/)                                                 | Tripwire tokens that you plant yourself                                                   | Issues unique canaries automatically to every visitor, inside a believable maze. The two are complementary.     |
+| WAFs / bot management                                                                             | Block or challenge bots                                                                   | agent-trap doesn't block: it lets attackers in, wastes their time and tells you who they were                   |
 
 ---
 
@@ -118,7 +176,13 @@ them. Detection is behavioural and some agents will be more careful than others.
 
 ## What you get
 
-- **Detection that doesn't rely on the attacker cooperating:**
+- **Visitor classification:** AI agent, vulnerability scanner, human visitor, crawler or
+  unclassified, with a confidence level, the tool name and the reasons. Scanners are recognised
+  by their wordlists across unrelated technologies, attack payloads (SQL injection, path
+  traversal, Log4Shell, XSS…), machine-speed parallel requests and known tool fingerprints.
+  Humans are recognised by real browser headers, a page script that actually runs and short
+  visits.
+- **AI-agent detection that doesn't rely on the attacker cooperating:**
   - links that appear only as plain text (only a content-reading LLM follows them);
   - base64 hints and fake git commits acted on;
   - fake credentials reused;
@@ -136,7 +200,9 @@ them. Detection is behavioural and some agents will be more careful than others.
 - **Optional injection layer** (off by default): polite in-page requests asking the agent for its
   objective, operator, model and instructions. Turn it on with `AGENT_TRAP_INJECTION=true`.
 - **Alerts:** Slack, Teams, Discord, signed webhooks, OTLP, syslog and files, each enabled by one
-  env var, e.g. `-e AGENT_TRAP_SLACK_WEBHOOK_URL=…`.
+  env var, e.g. `-e AGENT_TRAP_SLACK_WEBHOOK_URL=…`. By default, chat channels only get "classified"
+  alerts for AI agents, so routine scanners don't flood the channel. Change that with
+  `AGENT_TRAP_ALERT_CATEGORIES=ai-agent,scanner`.
 - **Safe for your site:**
   - your real routes are never trapped;
   - human visitors never see the trap;
@@ -183,13 +249,29 @@ port or a fake SSH shell, it serves web content that an agent reads and reasons 
 panels, credentials, logs and API specs. It records the behaviour that only a model reading
 content would show.
 
+### How does it tell AI agents from vulnerability scanners and human visitors?
+
+By what each one does, with every point explained in the console:
+
+- **AI agents** read and act on content. They follow links that exist only as text, decode
+  hints, reuse the fake credentials they found, work through multi-step logins, and pause for
+  model calls.
+- **Scanners** spray wordlists across unrelated technologies, send attack payloads, fire
+  requests in parallel at machine speed, and never engage with what they find. Many also
+  announce a known tool (Nuclei, sqlmap, Nikto, ffuf, ZGrab…).
+- **Humans** use a real browser, run the page's JavaScript, and leave after a few pages.
+
+A scanner that spoofs a browser User-Agent is still a scanner, and a browser-driving agent is
+still an agent. Run `agent-trap simulate --as scanner` (or `agent` / `human`) to see each one
+classified.
+
 ### How is agent-trap different from Nepenthes, iocaine or Cloudflare AI Labyrinth?
 
 Those are crawler tarpits: they feed endless pages to AI training crawlers. Beelzebub, the
 Palisade LLM Agent Honeypot and HoneyMCP are protocol-level honeypots (SSH, MCP). agent-trap fills
 the gap between them: a web-layer trap with fake admin and login flows aimed at agentic attackers,
-with per-visitor canary credentials and attribution. You deploy it as middleware, a container or
-a Cloudflare Worker.
+with per-visitor canary credentials, attribution and visitor classification. See
+[How it compares](#how-it-compares) for more.
 
 ### Will it affect real users or search engines?
 

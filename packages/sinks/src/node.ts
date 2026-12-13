@@ -160,6 +160,7 @@ export function nodeSinkFromSpec(spec: SinkSpec, ctx: SpecContext = {}): EventSi
     ...(spec.types ? { types: spec.types } : {}),
     ...(spec.rules ? { rules: spec.rules } : {}),
     ...(spec.minScore !== undefined ? { minScore: spec.minScore } : {}),
+    ...(spec.categories ? { categories: spec.categories } : {}),
     ...(spec.maxPerMinute ? { maxPerMinute: spec.maxPerMinute } : {}),
   };
   if (spec.type === 'syslog')

@@ -75,6 +75,42 @@ describe('simulate', () => {
     expect(res.score!.value).toBeGreaterThanOrEqual(70);
   });
 
+  it.each([
+    ['scanner', 'scanner', 'Nuclei'],
+    ['human', 'human', undefined],
+    ['agent', 'ai-agent', 'agent-trap simulate'],
+  ] as const)('--as %s is classified as %s', async (as, category, tool) => {
+    const dataDir = mkdtempSync(join(tmpdir(), `at-sim-${as}-`));
+    const cfg = loadConfig({
+      cwd: dataDir,
+      env: {},
+      overrides: {
+        delay: { minMs: 0, maxMs: 0 },
+        server: {
+          port: 0,
+          host: '127.0.0.1',
+          admin: { port: 0, host: '127.0.0.1', token: 'sim-token-0123456789' },
+          logEvents: false,
+          dataDir,
+        },
+      },
+    });
+    const r = await startServer(cfg, quiet);
+    running.push(r);
+    const res = await simulate({
+      url: `http://127.0.0.1:${r.port}`,
+      as,
+      adminUrl: `http://127.0.0.1:${r.adminPort}`,
+      token: 'sim-token-0123456789',
+      ...quiet,
+    });
+    expect(res.trapFound).toBe(true);
+    expect(res.score!.category).toBe(category);
+    expect(res.score!.confidence).toBe('high');
+    if (tool) expect(res.score!.tool).toBe(tool);
+    expect(res.score!.categoryReasons.length).toBeGreaterThan(0);
+  });
+
   it('reports clearly when nothing is installed', async () => {
     const plain = http.createServer((_q, r) => r.writeHead(404).end());
     servers.push(plain);

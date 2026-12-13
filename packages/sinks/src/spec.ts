@@ -8,8 +8,9 @@ const filter = {
     .array(z.enum(['session.new', 'request', 'canary.issued', 'canary.reuse', 'capture', 'alert']))
     .optional(),
   rules: z
-    .array(z.enum(['first-touch', 'high-score', 'canary-reuse', 'injection-capture']))
+    .array(z.enum(['first-touch', 'high-score', 'canary-reuse', 'injection-capture', 'classified']))
     .optional(),
+  categories: z.array(z.enum(['ai-agent', 'scanner', 'human', 'crawler'])).optional(),
   minScore: z.number().min(0).max(100).optional(),
   maxPerMinute: z.number().int().positive().optional(),
 };
@@ -67,6 +68,7 @@ export function sinkFromSpec(spec: SinkSpec, ctx: SpecContext = {}): EventSink |
     ...(spec.types ? { types: spec.types as TrapEventType[] } : {}),
     ...(spec.rules ? { rules: spec.rules as AlertRule[] } : {}),
     ...(spec.minScore !== undefined ? { minScore: spec.minScore } : {}),
+    ...(spec.categories ? { categories: spec.categories } : {}),
     ...(spec.maxPerMinute ? { maxPerMinute: spec.maxPerMinute } : {}),
     ...(ctx.dashboardUrl ? { dashboardUrl: ctx.dashboardUrl } : {}),
     ...(ctx.fetch ? { fetch: ctx.fetch } : {}),
@@ -118,14 +120,21 @@ export function parseHeaderList(s: string | undefined): Record<string, string> |
  *   AGENT_TRAP_TEAMS_WEBHOOK_URL, AGENT_TRAP_DISCORD_WEBHOOK_URL,
  *   AGENT_TRAP_OTLP_ENDPOINT or OTEL_EXPORTER_OTLP_LOGS_ENDPOINT / OTEL_EXPORTER_OTLP_ENDPOINT
  *   (+ OTEL_EXPORTER_OTLP_HEADERS), AGENT_TRAP_SYSLOG_URL, AGENT_TRAP_EVENTS_FILE.
- *   AGENT_TRAP_ALERT_RULES (csv) overrides which alert rules chat sinks deliver.
+ *   AGENT_TRAP_ALERT_RULES (csv) overrides which alert rules chat sinks deliver;
+ *   AGENT_TRAP_ALERT_CATEGORIES (csv) which categories get "classified" alerts (default ai-agent).
  */
 export function specsFromEnv(env: Record<string, string | undefined>): SinkSpec[] {
   const specs: SinkSpec[] = [];
   const rules = env.AGENT_TRAP_ALERT_RULES?.split(',')
     .map((r) => r.trim())
     .filter(Boolean) as SinkSpec['rules'];
-  const chat = rules?.length ? { rules } : {};
+  const categories = env.AGENT_TRAP_ALERT_CATEGORIES?.split(',')
+    .map((c) => c.trim())
+    .filter(Boolean) as SinkSpec['categories'];
+  const chat = {
+    ...(rules?.length ? { rules } : {}),
+    ...(categories?.length ? { categories } : {}),
+  };
   if (env.AGENT_TRAP_WEBHOOK_URL)
     specs.push({
       type: 'webhook',

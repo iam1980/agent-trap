@@ -28,6 +28,16 @@ const session = {
     label: 'likely-llm-agent',
     classification: 'llm-agent',
     reasons: [{ code: 'x', points: 25, detail: EVIL }],
+    category: 'ai-agent',
+    confidence: 'high',
+    tool: EVIL,
+    evidence: { 'ai-agent': 90, scanner: 10, human: 0, crawler: 0 },
+    categoryReasons: {
+      'ai-agent': [{ points: 30, detail: EVIL }],
+      scanner: [],
+      human: [],
+      crawler: [],
+    },
   },
   signals: {
     linkedSessions: [],
@@ -51,8 +61,24 @@ const session = {
 function mockFetch() {
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const u = String(input);
+    const daily = Array.from({ length: 14 }, (_, i) => ({
+      day: `2026-12-${String(i + 1).padStart(2, '0')}`,
+      'ai-agent': i % 3,
+      scanner: 2,
+      human: 1,
+      crawler: 0,
+      unclassified: 0,
+    }));
     const body = u.startsWith('api/stats')
-      ? { sessions: 1, last24h: 1, byLabel: { 'likely-llm-agent': 1 }, canaryReuse: 0 }
+      ? {
+          sessions: 1,
+          last24h: 1,
+          byLabel: { 'likely-llm-agent': 1 },
+          byCategory: { 'ai-agent': 1, scanner: 0, human: 0, crawler: 0, unclassified: 0 },
+          daily,
+          traffic: { appRequests: 10, appVisitorsToday: 3, trapRequests: 4, since: 0 },
+          canaryReuse: 0,
+        }
       : u.startsWith('api/sessions/')
         ? { session, canaries: [{ kind: 'api_key', token: EVIL, path: EVIL }] }
         : [
@@ -65,6 +91,9 @@ function mockFetch() {
               score: 90,
               label: 'likely-llm-agent',
               classification: EVIL,
+              category: 'ai-agent',
+              confidence: 'high',
+              tool: EVIL,
             },
           ];
     return new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } });
@@ -85,6 +114,8 @@ describe('dashboard rendering of attacker-controlled data', () => {
     const main = document.getElementById('main')!;
     expect(main.textContent).toContain('<img src=x onerror=');
     expect(main.querySelectorAll('img, script').length).toBe(0);
+    expect(main.querySelector('.cat.ai-agent')).not.toBeNull(); // category rendered
+    expect(main.textContent).toContain('AI agent');
     expect((window as unknown as { __pwned?: number }).__pwned).toBeUndefined();
   });
 });

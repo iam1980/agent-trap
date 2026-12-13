@@ -163,12 +163,15 @@ export async function startServer(
       storage,
       sinks,
       dns: opts.dns ?? nodeDns,
+      // Decoy host: there is no real site, so non-trap requests are not "visitors".
+      countAppTraffic: !!(cfg.server.upstream || cfg.server.appUrl),
       warn: log,
       ...(opts.sleep ? { sleep: opts.sleep } : {}),
     },
   );
   const upstream = cfg.server.upstream ? new URL(cfg.server.upstream) : undefined;
   const trusted = cfg.server.trustProxy;
+  const decoyHost = !cfg.server.upstream && !cfg.server.appUrl;
 
   const onRequest = async (req: IncomingMessage, res: ServerResponse) => {
     const meta = resolveClient(req.socket.remoteAddress, req.headers, trusted);
@@ -200,6 +203,8 @@ export async function startServer(
         isTrusted(stripMappedPrefix(req.socket.remoteAddress ?? ''), trusted),
       );
     }
+    // Decoy host (no real app behind us): an unknown path is a wordlist miss worth recording.
+    if (decoyHost) await trap.recordMiss(request, meta);
     res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' }).end('Not Found\n');
   };
 

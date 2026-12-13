@@ -245,3 +245,233 @@ pre {
   color: var(--red);
   font-variant-numeric: tabular-nums;
 }
+
+/* --- categories ------------------------------------------------------------- */
+:root {
+  --c-agent: #d6336c;
+  --c-scanner: #e8590c;
+  --c-human: #2f9e44;
+  --c-crawler: #1c7ed6;
+  --c-unclassified: #868e96;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --c-agent: #f06595;
+    --c-scanner: #ff922b;
+    --c-human: #51cf66;
+    --c-crawler: #4dabf7;
+    --c-unclassified: #909296;
+  }
+}
+.catwrap {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.cat {
+  display: inline-block;
+  padding: 1px 9px;
+  border-radius: 999px;
+  font-weight: 650;
+  font-size: 12px;
+  color: #fff;
+  background: var(--c-unclassified);
+}
+.cat.ai-agent {
+  background: var(--c-agent);
+}
+.cat.scanner {
+  background: var(--c-scanner);
+}
+.cat.human {
+  background: var(--c-human);
+}
+.cat.crawler {
+  background: var(--c-crawler);
+}
+.tool {
+  font-size: 12px;
+  font-weight: 600;
+}
+.conf {
+  font-size: 11px;
+  color: var(--muted);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 0 5px;
+}
+.conf.high {
+  color: var(--text);
+}
+.tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.tile {
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  border-top: 4px solid var(--c-unclassified);
+  background: var(--panel);
+  cursor: pointer;
+}
+.tile.ai-agent {
+  border-top-color: var(--c-agent);
+}
+.tile.scanner {
+  border-top-color: var(--c-scanner);
+}
+.tile.human {
+  border-top-color: var(--c-human);
+}
+.tile.crawler {
+  border-top-color: var(--c-crawler);
+}
+.tile.active {
+  outline: 2px solid var(--accent);
+}
+.tile-n {
+  font-size: 26px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.tile-l {
+  font-weight: 600;
+}
+.tile-h {
+  font-size: 12px;
+  color: var(--muted);
+}
+.overview {
+  display: grid;
+  grid-template-columns: minmax(0, 2.2fr) minmax(240px, 1fr);
+  gap: 16px;
+}
+@media (max-width: 900px) {
+  .overview {
+    grid-template-columns: 1fr;
+  }
+}
+.timeline {
+  width: 100%;
+  height: auto;
+}
+.timeline .axis {
+  stroke: var(--line);
+}
+.timeline .axis-label {
+  fill: var(--muted);
+  font-size: 10px;
+}
+.bar {
+  fill: var(--c-unclassified);
+}
+.bar.ai-agent {
+  fill: var(--c-agent);
+}
+.bar.scanner {
+  fill: var(--c-scanner);
+}
+.bar.human {
+  fill: var(--c-human);
+}
+.bar.crawler {
+  fill: var(--c-crawler);
+}
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  font-size: 12px;
+  color: var(--muted);
+  margin-top: 6px;
+}
+.swatch {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  margin-right: 5px;
+  background: var(--c-unclassified);
+  vertical-align: -1px;
+}
+.swatch.ai-agent {
+  background: var(--c-agent);
+}
+.swatch.scanner {
+  background: var(--c-scanner);
+}
+.swatch.human {
+  background: var(--c-human);
+}
+.swatch.crawler {
+  background: var(--c-crawler);
+}
+.traffic .big {
+  font-size: 15px;
+  margin-bottom: 6px;
+}
+.traffic .big b {
+  font-size: 22px;
+}
+.list-title {
+  margin: 0;
+  font-size: 15px;
+  text-transform: none;
+  letter-spacing: 0;
+  color: var(--text);
+}
+.clear {
+  font-size: 13px;
+}
+.verdict {
+  margin: 0 0 12px;
+}
+.evidence {
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+  opacity: 0.72;
+}
+.evidence.chosen {
+  opacity: 1;
+}
+.ev-head {
+  display: flex;
+  justify-content: space-between;
+  font-weight: 600;
+  font-size: 13px;
+}
+.ev-bar {
+  height: 6px;
+  background: var(--line);
+  border-radius: 4px;
+  margin: 5px 0 4px;
+  overflow: hidden;
+}
+.ev-fill {
+  display: block;
+  height: 100%;
+  background: var(--c-unclassified);
+}
+.ev-fill.ai-agent {
+  background: var(--c-agent);
+}
+.ev-fill.scanner {
+  background: var(--c-scanner);
+}
+.ev-fill.human {
+  background: var(--c-human);
+}
+.ev-fill.crawler {
+  background: var(--c-crawler);
+}
+.small {
+  font-size: 12.5px;
+}

@@ -13,8 +13,9 @@ const HELP = `agent-trap — deception kit for AI-agent attackers
 
 Usage:
   agent-trap init                         set up agent-trap in this project (Next.js, Express or Docker)
-  agent-trap simulate [url]               run a scripted fake AI agent against an install and show its score
-                                          (default url http://localhost:8080; --admin-url / --token to read the score)
+  agent-trap simulate [url] [--as agent|scanner|human]
+                                          send a scripted visitor (default: an AI agent) and show how it was classified
+                                          (default url http://localhost:8080; --admin-url / --token to read the result)
   agent-trap [serve]                      start the trap server (default)
   agent-trap snippet <nginx|caddy|traefik> [--app-url URL] [--upstream URL]
                                           print a reverse-proxy snippet for the trap paths
@@ -76,6 +77,7 @@ async function main(argv: string[]): Promise<number> {
       token: { type: 'string' },
       yes: { type: 'boolean', short: 'y' },
       'no-install': { type: 'boolean' },
+      as: { type: 'string' },
       'min-score': { type: 'string' },
       limit: { type: 'string' },
       help: { type: 'boolean', short: 'h' },
@@ -97,7 +99,12 @@ async function main(argv: string[]): Promise<number> {
       values['admin-url'] && values.token
         ? { adminUrl: values['admin-url'], token: values.token }
         : findLocalAdmin(url);
-    const r = await simulate({ url, ...admin });
+    const as = (values.as ?? 'agent') as 'agent' | 'scanner' | 'human';
+    if (!['agent', 'scanner', 'human'].includes(as)) {
+      console.error('usage: agent-trap simulate [url] [--as agent|scanner|human]');
+      return 2;
+    }
+    const r = await simulate({ url, as, ...admin });
     return r.trapFound ? 0 : 1;
   }
   const cfg = loadConfig(values.config ? { file: values.config } : {});

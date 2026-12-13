@@ -50,13 +50,24 @@ export interface ScoreReason {
   detail: string;
 }
 
-export type Classification = 'llm-agent' | 'scanner' | 'crawler' | 'browser-automation' | 'unknown';
+export type Classification =
+  'llm-agent' | 'scanner' | 'human' | 'crawler' | 'browser-automation' | 'unknown';
+
+export type Category = 'ai-agent' | 'scanner' | 'human' | 'crawler' | 'unclassified';
 
 export interface Score {
   value: number;
   label: 'likely-llm-agent' | 'suspicious-automation' | 'low';
   classification: Classification;
   reasons: ScoreReason[];
+  /** Who this is: AI agent, vulnerability scanner, human, crawler, or unclassified. */
+  category?: Category;
+  confidence?: 'low' | 'medium' | 'high';
+  /** Recognised tool, e.g. "Nuclei", "sqlmap", "ChatGPT agent". */
+  tool?: string;
+  /** 0–100 evidence per category, with the reasons behind each. */
+  evidence?: Record<Exclude<Category, 'unclassified'>, number>;
+  categoryReasons?: Record<Exclude<Category, 'unclassified'>, { points: number; detail: string }[]>;
 }
 
 export interface SessionSignals {
@@ -80,6 +91,16 @@ export interface SessionSignals {
   flowStep: number;
   sqliProbes: number;
   distinctPaths: number;
+  /** Attack payload families seen (SQL injection, path traversal…). */
+  payloadKinds?: string[];
+  /** Technology families probed (WordPress, Java/Spring…): many = wordlist. */
+  stacks?: string[];
+  /** Requests that arrived before the previous answer was sent. */
+  parallelRequests?: number;
+  /** The client kept and returned the session cookie. */
+  cookieReturned?: boolean;
+  /** Decoy host only: requests for paths the trap does not serve (wordlist misses). */
+  misses?: number;
   /** Requests carrying an identity issued to another session. */
   linkedSessions: string[];
 }
@@ -137,6 +158,9 @@ export interface SessionSummary {
   score: number;
   label: Score['label'];
   classification: Classification;
+  category: Category;
+  confidence: 'low' | 'medium' | 'high';
+  tool?: string;
 }
 
 export type TrapEventType =
@@ -153,11 +177,14 @@ export interface TrapEvent {
   method?: string;
   node?: string;
   score?: number;
+  /** The session's category at the time of the event. */
+  category?: Category;
   alert?: { rule: AlertRule; message: string };
   data?: Record<string, unknown>;
 }
 
-export type AlertRule = 'first-touch' | 'high-score' | 'canary-reuse' | 'injection-capture';
+export type AlertRule =
+  'first-touch' | 'high-score' | 'canary-reuse' | 'injection-capture' | 'classified';
 
 export interface EventSink {
   name: string;
