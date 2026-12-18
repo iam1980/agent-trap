@@ -32,6 +32,12 @@ later:
 scp deploy/vps/setup-ubuntu.sh root@IP: && ssh root@IP 'bash setup-ubuntu.sh'
 ```
 
+Or, on the VPS itself:
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/iam1980/agent-trap/main/deploy/vps/setup-ubuntu.sh && sudo bash setup-ubuntu.sh
+```
+
 It applies OS updates (and turns on unattended security upgrades), adds swap on small machines,
 opens the trap ports in the host firewall where one blocks them (Oracle Cloud images do), installs
 Docker and runs the trap on ports 80, 8080, 8000, 8888, 3000 and 5000, with the dashboard bound to
@@ -123,20 +129,21 @@ exactly the same.
 2. Read each trap's hub token (read-only: it cannot open the dashboard or check canaries):
 
    ```bash
-   ssh root@trap-1 docker exec agent-trap cat /data/hub-token
+   ssh root@trap-1 "sudo docker exec agent-trap /nodejs/bin/node -e \"process.stdout.write(require('fs').readFileSync('/data/hub-token','utf8'))\""
    ```
 
 3. Add the traps and start the hub:
 
    ```bash
-   npx agent-trap hub add trap-1 http://localhost:9091 --token <token> --region zrh
-   npx agent-trap hub add trap-2 http://localhost:9092 --token <token> --region nyc
+   npx agent-trap hub add trap-1 http://localhost:9091 --token=<token> --region=zrh
+   npx agent-trap hub add trap-2 http://localhost:9092 --token=<token> --region=nyc
    npx agent-trap hub list
    npx agent-trap hub             # http://127.0.0.1:9000
    ```
 
-Sensors added or removed while the hub runs are picked up within a few seconds. The list, with
-its tokens, is in `~/.agent-trap-hub/sensors.json` (readable by you only). `--dir` or
+Write the token as `--token=<token>`: hub tokens can start with `-`, which a separate argument
+would read as an option. Sensors added or removed while the hub runs are picked up within a few
+seconds. The list, with its tokens, is in `~/.agent-trap-hub/sensors.json` (readable by you only). `--dir` or
 `AGENT_TRAP_HUB_DIR` moves it.
 
 The hub listens on 127.0.0.1 and needs no login there. To serve it on another address, set a

@@ -63,7 +63,7 @@ different traps tied together because one used fake credentials another trap han
 traps the same `AGENT_TRAP_SECRET`). Traps never depend on it; stop the hub and they carry on.
 
 ```bash
-npx agent-trap hub add zurich http://localhost:9091 --token <its /data/hub-token> --region zrh
+npx agent-trap hub add zurich http://localhost:9091 --token=<its /data/hub-token> --region=zrh
 npx agent-trap hub    # http://127.0.0.1:9000
 ```
 
@@ -368,7 +368,7 @@ npx agent-trap serve --config agent-trap.config.yaml
 npx agent-trap snippet nginx --app-url http://localhost:3000 > agent-trap.locations.conf
 npx agent-trap canary check 'AKIA...'            # which session was given this credential?
 npx agent-trap sessions --min-score 70
-npx agent-trap hub add zurich http://localhost:9091 --token <hub token>   # optional fleet hub
+npx agent-trap hub add zurich http://localhost:9091 --token=<hub token>   # optional fleet hub
 npx agent-trap hub                               # serve it on http://127.0.0.1:9000
 ```
 

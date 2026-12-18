@@ -127,6 +127,11 @@ function parseCookies(header: string | null): Record<string, string> {
   return out;
 }
 
+/** Port named in the Host header, or the scheme's default when it names none. */
+function hostPort(url: URL): number {
+  return Number(url.port) || (url.protocol === 'https:' ? 443 : 80);
+}
+
 function pushBounded<T>(arr: T[], item: T, max: number): void {
   arr.push(item);
   if (arr.length > max) arr.splice(0, arr.length - max);
@@ -562,6 +567,7 @@ export class AgentTrap {
           method: req.method,
           path: npath.slice(0, 512),
           query: url.search.slice(0, 512),
+          port: hostPort(url),
           node: page.node,
           status: page.status,
           delayMs,
@@ -778,6 +784,7 @@ export class AgentTrap {
           method,
           path: npath,
           query: url.search.slice(0, 512),
+          port: hostPort(url),
           node: 'miss',
           status: 404,
           delayMs: 0,

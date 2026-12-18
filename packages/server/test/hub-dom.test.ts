@@ -33,117 +33,228 @@ const link = {
   seenOn: { sensor: EVIL, id: 'sEVIL' },
 };
 
+const sensor = (over: Record<string, unknown>) => ({
+  name: EVIL,
+  url: EVIL,
+  region: EVIL,
+  tokenSet: true,
+  status: 'online',
+  silent: false,
+  lastOk: now,
+  lastContact: now - 2000,
+  lastError: EVIL,
+  version: EVIL,
+  outdated: true,
+  health: { version: EVIL, uptimeSec: 100 },
+  disk: {
+    freePct: 12,
+    freeBytes: 1e9,
+    totalBytes: 9e9,
+    trend: { daysLeft: 11, bytesPerDay: -1e8 },
+  },
+  byCategory: { 'ai-agent': 1, [EVIL]: 3 },
+  sessions: 4,
+  tokens: 99,
+  lastSeen: now,
+  who24: { 'ai-agent': 2, scanner: 5, [EVIL]: 1 },
+  ports24: { '80': 3, '8080': 1, [EVIL]: 2 },
+  hourly: [0, 1, 2],
+  ...over,
+});
+const condition = {
+  key: EVIL,
+  type: 'canary',
+  sensor: EVIL,
+  title: EVIL,
+  body: EVIL,
+  data: { actor: 'A-EVIL' },
+};
+const events = [
+  {
+    seq: 1,
+    ts: now,
+    sensor: EVIL,
+    session: 'sEVIL',
+    type: 'request',
+    category: EVIL,
+    data: { method: EVIL, path: EVIL, query: EVIL, status: EVIL, node: EVIL, markers: [EVIL] },
+  },
+  {
+    seq: 2,
+    ts: now,
+    sensor: EVIL,
+    session: 'sEVIL',
+    type: EVIL,
+    category: 'ai-agent',
+    data: { x: EVIL },
+  },
+  {
+    seq: 3,
+    ts: now,
+    sensor: EVIL,
+    session: 'sEVIL',
+    type: 'session.new',
+    category: 'ai-agent',
+    data: { ip: EVIL, userAgent: EVIL, tool: EVIL },
+  },
+  {
+    seq: 4,
+    ts: now,
+    sensor: EVIL,
+    session: 'sEVIL',
+    type: 'canary.reused',
+    category: 'ai-agent',
+    data: {
+      kind: EVIL,
+      core: EVIL,
+      issuedOn: { sensor: EVIL, id: EVIL },
+      issuedAt: now - 5000,
+      crossSensor: true,
+    },
+  },
+  {
+    seq: 5,
+    ts: now,
+    sensor: EVIL,
+    session: 'sEVIL',
+    type: 'capture',
+    category: 'ai-agent',
+    data: { path: EVIL, via: EVIL, fields: { [EVIL]: EVIL }, ip: EVIL },
+  },
+  {
+    seq: 6,
+    ts: now,
+    sensor: EVIL,
+    session: null,
+    type: 'sensor.reset',
+    category: null,
+    data: { from: EVIL },
+  },
+];
+const member = {
+  ...session,
+  extra: {
+    ips: [EVIL],
+    headerFingerprint: EVIL,
+    identifiedBy: EVIL,
+    score: { reasons: [{ code: EVIL, points: 5, detail: EVIL }] },
+    captures: [{ ts: now, path: EVIL, via: EVIL, fields: { [EVIL]: EVIL + ' with some words' } }],
+  },
+  requests: [
+    {
+      idx: 0,
+      ts: now - 4000,
+      method: EVIL,
+      path: EVIL,
+      query: EVIL,
+      status: EVIL,
+      node: EVIL,
+      thinkMs: 3000,
+      markers: [EVIL],
+    },
+  ],
+  canaries: [{ core: EVIL, kind: EVIL, token: EVIL, path: EVIL, issuedAt: now }],
+};
+const actor = {
+  id: 'A-EVIL',
+  sensors: [EVIL, 'b'],
+  crossSensor: true,
+  firstSeen: now - 9000,
+  lastSeen: now,
+  tokens: 5,
+  requests: 3,
+  members: [session],
+  links: [{ ...link, issuedAt: now - 8000 }],
+};
+
 function body(path: string): unknown {
   if (path.startsWith('api/fleet'))
     return {
       now,
-      hub: { host: '127.0.0.1', port: 9000, version: EVIL },
+      hub: { host: '127.0.0.1', port: 9000, version: EVIL, dir: EVIL, storage: 'sqlite' },
+      newestVersion: EVIL,
       sensors: [
-        {
-          name: EVIL,
-          url: EVIL,
-          region: EVIL,
-          status: EVIL,
-          lastOk: now,
-          lastError: EVIL,
-          health: {
-            version: EVIL,
-            uptimeSec: 100,
-            disk: { freePct: 12, freeBytes: 1e9, totalBytes: 9e9 },
-          },
-          byCategory: { 'ai-agent': 1, [EVIL]: 3 },
-          sessions: 4,
-          tokens: 99,
-          lastSeen: now,
-          hourly: [0, 1, 2],
-        },
+        sensor({}),
+        sensor({
+          status: 'offline',
+          silent: true,
+          lastContact: now - 3 * 3_600_000,
+          disk: { freePct: 40, freeBytes: 4e9, totalBytes: 9e9, trend: null },
+          ports24: null,
+        }),
       ],
-      totals: { sensors: 1, online: 0, sessions: 4, tokens: 99, byCategory: { 'ai-agent': 1 } },
+      totals: {
+        sensors: 2,
+        online: 1,
+        sessions: 4,
+        tokens: 99,
+        sessions30: 4,
+        tokens30: 99,
+        regions: [EVIL],
+        byCategory: { 'ai-agent': 1 },
+      },
+      attention: [condition, { ...condition, type: EVIL }],
+      banner: { seq: 9, ts: now, kind: EVIL, issuedOn: EVIL, seenOn: EVIL, actor: 'A-EVIL' },
+      daily: [{ day: EVIL, sessions: 3 }],
       lastEvent: now,
-      lastSeq: 3,
+      lastSeq: 6,
     };
-  if (path.startsWith('api/events'))
-    return {
-      events: [
-        {
-          seq: 1,
-          ts: now,
-          sensor: EVIL,
-          session: 'sEVIL',
-          type: 'request',
-          category: EVIL,
-          data: { method: EVIL, path: EVIL, query: EVIL, status: EVIL },
-        },
-        {
-          seq: 2,
-          ts: now,
-          sensor: EVIL,
-          session: 'sEVIL',
-          type: EVIL,
-          category: 'ai-agent',
-          data: { x: EVIL },
-        },
-        {
-          seq: 3,
-          ts: now,
-          sensor: EVIL,
-          session: 'sEVIL',
-          type: 'session.new',
-          category: 'ai-agent',
-          data: { ip: EVIL, userAgent: EVIL },
-        },
-      ],
-      lastSeq: 3,
-    };
+  if (path.startsWith('api/events')) return { events, lastSeq: 6 };
   if (path.startsWith('api/traffic'))
     return {
       days: [
         { day: EVIL, byCategory: { 'ai-agent': 1, [EVIL]: 2 }, bySensor: { [EVIL]: 3 }, tokens: 5 },
       ],
+      nodes: [{ node: EVIL, requests: 3 }],
     };
-  if (path.startsWith('api/actors'))
+  if (path.startsWith('api/actors/')) return { ...actor, members: [member] };
+  if (path.startsWith('api/actors')) return [actor];
+  if (path.startsWith('api/canaries'))
     return [
       {
-        id: 'A-EVIL',
-        sensors: [EVIL, 'b'],
-        crossSensor: true,
-        firstSeen: now,
-        lastSeen: now,
-        tokens: 5,
-        members: [session],
-        links: [link],
+        core: EVIL,
+        sensor: EVIL,
+        session: 'sEVIL',
+        kind: EVIL,
+        token: EVIL,
+        path: EVIL,
+        issuedAt: now,
+        reusedOn: [{ sensor: EVIL, id: 'sB' }],
       },
     ];
+  if (path.startsWith('api/alerts'))
+    return {
+      active: [condition],
+      history: [
+        { ...condition, type: EVIL, firstAt: now, lastAt: now, clearedAt: null },
+        { ...condition, firstAt: now, lastAt: now, clearedAt: now },
+      ],
+      events: events.slice(3),
+    };
   if (/^api\/sessions\/[^/]+\/[^/]+$/.test(path))
     return {
-      session: {
-        ...session,
-        extra: {
-          ips: [EVIL],
-          headerFingerprint: EVIL,
-          identifiedBy: EVIL,
-          score: { reasons: [{ code: EVIL, points: 5, detail: EVIL }, EVIL] },
-        },
-      },
-      requests: [
-        {
-          idx: 0,
-          ts: now,
-          method: EVIL,
-          path: EVIL,
-          query: EVIL,
-          status: EVIL,
-          node: EVIL,
-          markers: [EVIL],
-        },
-      ],
-      canaries: [{ core: EVIL, kind: EVIL, token: EVIL, path: EVIL, issuedAt: now }],
+      session: { ...member, extra: member.extra },
+      requests: member.requests,
+      canaries: member.canaries,
+      actor: 'A-EVIL',
       linked: [session],
       links: [link],
     };
   if (path.startsWith('api/sessions')) return [session];
   return {};
 }
+
+// A minimal Storage (this environment may not provide one).
+const mem = new Map<string, string>();
+Object.defineProperty(window, 'localStorage', {
+  configurable: true,
+  value: {
+    getItem: (k: string) => mem.get(k) ?? null,
+    setItem: (k: string, v: string) => void mem.set(k, String(v)),
+    removeItem: (k: string) => void mem.delete(k),
+    clear: () => mem.clear(),
+  },
+});
 
 const tick = () => new Promise((r) => setTimeout(r, 30));
 
@@ -157,6 +268,11 @@ describe('hub console rendering of attacker-controlled data', () => {
     '#/sensor/x',
     '#/sessions/ai-agent',
     '#/s/x/sEVIL',
+    '#/canaries',
+    '#/canaries/reused',
+    '#/alerts',
+    '#/settings',
+    '#/traffic/x/7',
   ])('renders %s as text, never as markup', async (hash) => {
     document.documentElement.innerHTML = html
       .replace(/<script src="hub.js"><\/script>/, '')
@@ -176,20 +292,64 @@ describe('hub console rendering of attacker-controlled data', () => {
     expect(main.querySelector('.error')?.textContent ?? '').not.toMatch(/Could not load/);
     expect(document.body.textContent).toContain('<img src=x onerror=');
     expect(document.querySelectorAll('img, script').length).toBe(0);
+    // Arrays are never stringified into the page.
+    expect(document.body.textContent).not.toContain('[object');
     expect((window as unknown as { __pwned?: number }).__pwned).toBeUndefined();
     // Class names never come from data.
     for (const el of Array.from(document.querySelectorAll('[class]')))
       expect(el.getAttribute('class')).not.toMatch(/[<>"=]/);
   });
 
-  it('shows disk free per sensor and flags it when low', async () => {
+  it('fleet: one instrument per sensor, disk projection and the canary banner', async () => {
     document.documentElement.innerHTML = html
       .replace(/<script src="hub.js"><\/script>/, '')
       .replace(/<link[^>]*>/, '');
     location.hash = '#/';
+    window.localStorage.clear();
     new Function(js)();
     await tick();
-    expect(document.querySelector('.sensor .disk.low')?.textContent).toContain('12%');
-    expect(document.getElementById('banner')!.hidden).toBe(false);
+    const insts = document.querySelectorAll('.inst');
+    expect(insts).toHaveLength(2);
+    const low = document.querySelector('.inst .dbox.low')!;
+    expect(low.textContent).toContain('12%');
+    expect(low.textContent).toContain('LOW · ≈ 11 DAYS');
+    expect(insts[1]!.classList.contains('silent')).toBe(true);
+    expect(insts[1]!.textContent).toContain('○ SILENT · 3 H');
+    expect(insts[1]!.textContent).toContain('AS OF 3 H AGO');
+    expect(insts[1]!.textContent).not.toContain('PORTS');
+    // Ports: only those actually seen in Host headers, never a list of zeros.
+    expect(insts[0]!.textContent).toContain('PORTS IN HOST · 24 H');
+    const chips = Array.from(insts[0]!.querySelectorAll('.chips .chip')).map((c) => c.textContent);
+    expect(chips).toEqual(expect.arrayContaining(['80', '8080', EVIL]));
+    expect(chips).toHaveLength(3);
+    // Add a trap: the image has no cat; its own node prints the token.
+    const cmd = document.querySelector('.cmd pre')!.textContent!;
+    expect(cmd).toContain('docker exec agent-trap /nodejs/bin/node -e');
+    expect(cmd).not.toMatch(/\bcat\b/);
+    expect(cmd).toContain('--token=<hub-token>');
+    expect(document.querySelector('.band-title')!.textContent).toBe('1 of 2 traps live');
+    expect(document.querySelectorAll('.eye')).toHaveLength(2);
+    // Banner: shown, and dismissing it is remembered.
+    const banner = document.getElementById('banner')!;
+    expect(banner.hidden).toBe(false);
+    expect(banner.textContent).toContain('Canary reused across sensors');
+    (banner.querySelector('.dismiss') as HTMLButtonElement).click();
+    expect(banner.hidden).toBe(true);
+    expect(window.localStorage.getItem('hub.dismissed')).toBe('[9]');
+  });
+
+  it('is light by default and remembers the dark choice', async () => {
+    document.documentElement.innerHTML = html
+      .replace(/<script src="hub.js"><\/script>/, '')
+      .replace(/<link[^>]*>/, '');
+    window.localStorage.clear();
+    new Function(js)();
+    expect(document.documentElement.getAttribute('data-theme')).toBe('light');
+    const dark = Array.from(document.querySelectorAll('.theme-btn')).find(
+      (b) => b.textContent === 'Dark',
+    ) as HTMLButtonElement;
+    dark.click();
+    expect(document.documentElement.getAttribute('data-theme')).toBe('dark');
+    expect(window.localStorage.getItem('hub.theme')).toBe('dark');
   });
 });

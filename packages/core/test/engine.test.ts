@@ -302,3 +302,18 @@ describe('event delivery', () => {
     expect((alert.data!.reasons as { code: string }[])[0]!.code).toBeTruthy();
   });
 });
+
+describe('request log', () => {
+  it('records the port named in the Host header (scheme default when none)', async () => {
+    const { trap } = makeTrap();
+    const ua = { 'user-agent': 'python-httpx/0.27' };
+    await trap.handle(new Request('http://203.0.113.5:8888/.env', { headers: ua }), {
+      ip: '198.51.100.7',
+    });
+    await trap.handle(new Request('http://203.0.113.5/.git/config', { headers: ua }), {
+      ip: '198.51.100.7',
+    });
+    const s = (await trap.getSession((await trap.storage.listSessions())[0]!.id))!;
+    expect(s.requests.map((r) => r.port)).toEqual([8888, 80]);
+  });
+});

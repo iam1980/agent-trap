@@ -100,6 +100,20 @@ describe('fleet hub', { timeout: 20_000 }, () => {
     });
     expect(fleet.sensors.map((s) => s.name)).toEqual(['alpha', 'bravo']);
     expect(fleet.sensors[0]!.health!.disk!.freePct).toBeGreaterThanOrEqual(0);
+    // Instrument data: who came in the last 24 h and which Host-header ports they named.
+    const alpha = fleet.sensors[0] as unknown as {
+      who24: Record<string, number>;
+      ports24: Record<string, number> | null;
+      lastContact: number;
+      tokenSet: boolean;
+      disk: { freePct: number; trend: unknown };
+    };
+    expect(Object.values(alpha.who24).reduce((x, y) => x + y, 0)).toBe(1);
+    expect(alpha.ports24).toEqual({ [new URL(a.base).port]: 1 });
+    expect(alpha.lastContact).toBeGreaterThan(Date.now() - 60_000);
+    expect(alpha.tokenSet).toBe(true);
+    expect(alpha.disk.trend).toBeNull(); // not enough history yet
+    expect(JSON.stringify(fleet)).not.toContain(HUB_TOKEN);
 
     const sessions =
       await get<{ sensor: string; id: string; requestCount: number }[]>('api/sessions');
@@ -182,8 +196,42 @@ describe('fleet hub', { timeout: 20_000 }, () => {
     expect(ev).toMatchObject({ sensor: 'bravo', data: { crossSensor: true } });
 
     const user = (await get<{ sensor: string; id: string }[]>('api/sessions?sensor=bravo'))[0]!;
-    const detail = await get<{ linked: { sensor: string }[] }>(`api/sessions/bravo/${user.id}`);
+    const detail = await get<{ linked: { sensor: string }[]; actor: string }>(
+      `api/sessions/bravo/${user.id}`,
+    );
     expect(detail.linked.map((l) => l.sensor)).toEqual(['alpha']);
+    expect(detail.actor).toBe(actors[0]!.id);
+
+    // Banner, "needs your eyes", canaries, alerts and the actor page all see it.
+    const fleet = await get<{
+      banner: { actor: string; issuedOn: string; seenOn: string } | null;
+      attention: { type: string; data: { actor?: string } }[];
+    }>('api/fleet');
+    expect(fleet.banner).toMatchObject({
+      actor: actors[0]!.id,
+      issuedOn: 'alpha',
+      seenOn: 'bravo',
+    });
+    expect(fleet.attention[0]).toMatchObject({ type: 'canary', data: { actor: actors[0]!.id } });
+    const canaries =
+      await get<{ sensor: string; kind: string; reusedOn: { sensor: string }[] }[]>('api/canaries');
+    const reused = canaries.filter((c) => c.reusedOn.length);
+    expect(reused).toEqual([
+      expect.objectContaining({
+        sensor: 'alpha',
+        kind: 'aws_access_key',
+        reusedOn: [expect.objectContaining({ sensor: 'bravo' })],
+      }),
+    ]);
+    const alerts = await get<{ active: unknown[]; history: { type: string }[] }>('api/alerts');
+    expect(alerts.history.map((x) => x.type)).toContain('canary');
+    const one = await get<{
+      members: { requests: unknown[]; canaries: unknown[] }[];
+      links: { issuedAt: number }[];
+    }>(`api/actors/${actors[0]!.id}`);
+    expect(one.members).toHaveLength(2);
+    expect(one.members.every((m) => m.requests.length > 0)).toBe(true);
+    expect(one.links[0]!.issuedAt).toBeGreaterThan(0);
   });
 
   it('starts over when a sensor reports a new epoch', async () => {

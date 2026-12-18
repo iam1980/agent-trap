@@ -1,0 +1,51 @@
+/** Actors: sessions joined by canary links, possibly across sensors. */
+import type { Link, SessionRef } from './store.js';
+
+export function refKey(r: SessionRef): string {
+  return `${r.sensor}\u0000${r.id}`;
+}
+
+/** Group sessions joined by canary links (union-find). */
+export function actorGroups(links: Link[]): { members: SessionRef[]; links: Link[] }[] {
+  const parent = new Map<string, string>();
+  const refs = new Map<string, SessionRef>();
+  const find = (k: string): string => {
+    let r = k;
+    while (parent.get(r) !== r) r = parent.get(r)!;
+    parent.set(k, r);
+    return r;
+  };
+  const add = (r: SessionRef) => {
+    const k = refKey(r);
+    if (!parent.has(k)) {
+      parent.set(k, k);
+      refs.set(k, r);
+    }
+    return k;
+  };
+  for (const l of links) {
+    const a = find(add(l.issuedOn));
+    const b = find(add(l.seenOn));
+    if (a !== b) parent.set(a, b);
+  }
+  const groups = new Map<string, { members: SessionRef[]; links: Link[] }>();
+  for (const k of parent.keys()) {
+    const root = find(k);
+    if (!groups.has(root)) groups.set(root, { members: [], links: [] });
+    groups.get(root)!.members.push(refs.get(k)!);
+  }
+  for (const l of links) groups.get(find(refKey(l.issuedOn)))!.links.push(l);
+  return [...groups.values()];
+}
+
+/** Stable, short id for a group: from its smallest session id. */
+export function actorId(members: SessionRef[]): string {
+  const ids = members.map((m) => m.id).sort();
+  return ids.length ? `A-${ids[0]!.slice(1, 7)}` : 'A-?';
+}
+
+/** The actor id of the group that contains `ref`, if any. */
+export function actorOf(links: Link[], ref: SessionRef): string | undefined {
+  const g = actorGroups(links).find((x) => x.members.some((m) => refKey(m) === refKey(ref)));
+  return g ? actorId(g.members) : undefined;
+}

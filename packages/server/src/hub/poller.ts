@@ -103,7 +103,9 @@ export class SensorPoller {
       await res.body?.cancel();
       throw new HttpError(res.status);
     }
-    return (await res.json()) as T;
+    const body = (await res.json()) as T;
+    this.store.touch(this.sensor.name, Date.now());
+    return body;
   }
 
   private fail(e: unknown): void {
@@ -118,7 +120,11 @@ export class SensorPoller {
   async health(): Promise<void> {
     try {
       const h = await this.get<Record<string, unknown>>('/api/health', 10_000);
-      this.store.setHealth(this.sensor.name, h, Date.now());
+      const now = Date.now();
+      this.store.setHealth(this.sensor.name, h, now);
+      const d = h.disk as { freeBytes?: unknown; totalBytes?: unknown } | undefined;
+      if (d && typeof d.freeBytes === 'number' && typeof d.totalBytes === 'number')
+        this.store.addDiskSample(this.sensor.name, now, d.freeBytes, d.totalBytes);
     } catch (e) {
       this.fail(e);
     }
@@ -228,6 +234,23 @@ export class SensorPoller {
         });
       else if (prev.category !== category)
         ev(row.lastSeen, 'reclassified', { from: prev.category, to: category });
+      if (!backfill) {
+        // Captured form/JSON fields newer than what the hub already had.
+        const seenUpTo = Math.max(
+          0,
+          ...((prev?.extra?.captures as { ts?: number }[] | undefined) ?? []).map((x) =>
+            Number(x.ts ?? 0),
+          ),
+        );
+        for (const cap of (s?.captures ?? []) as Record<string, unknown>[])
+          if (Number(cap.ts) > seenUpTo)
+            ev(Number(cap.ts), 'capture', {
+              path: cap.path,
+              via: cap.via,
+              fields: cap.fields,
+              ip: row.ip,
+            });
+      }
       if (!backfill)
         for (const r of reqs as Record<string, unknown>[])
           ev(Number(r.ts), 'request', {
@@ -253,6 +276,7 @@ export class SensorPoller {
             kind: l.kind,
             core: l.core,
             issuedOn: l.issuedOn,
+            issuedAt: l.issuedAt,
             crossSensor: l.issuedOn.sensor !== l.seenOn.sensor,
           },
         });

@@ -20,7 +20,28 @@ CREATE TABLE IF NOT EXISTS sensor_state (
   health TEXT,
   last_ok INTEGER,
   last_error TEXT,
-  last_error_at INTEGER
+  last_error_at INTEGER,
+  last_contact INTEGER
+);
+-- Disk samples, at most one per sensor every SAMPLE_EVERY_MS, for the time-left estimate.
+CREATE TABLE IF NOT EXISTS health_samples (
+  sensor TEXT NOT NULL,
+  ts INTEGER NOT NULL,
+  free_bytes INTEGER NOT NULL,
+  total_bytes INTEGER NOT NULL,
+  PRIMARY KEY (sensor, ts)
+);
+-- Every "needs your eyes" condition the hub has raised, kept after it clears.
+CREATE TABLE IF NOT EXISTS alerts (
+  key TEXT PRIMARY KEY,
+  type TEXT NOT NULL,
+  sensor TEXT,
+  title TEXT NOT NULL,
+  body TEXT NOT NULL,
+  data TEXT NOT NULL,
+  first_at INTEGER NOT NULL,
+  last_at INTEGER NOT NULL,
+  cleared_at INTEGER
 );
 CREATE TABLE IF NOT EXISTS sessions (
   sensor TEXT NOT NULL,
@@ -83,6 +104,8 @@ export interface SensorState {
   cursor: number;
   health: Record<string, unknown> | null;
   lastOk: number | null;
+  /** Last successful reply of any kind (health or change feed). */
+  lastContact: number | null;
   lastError: string | null;
   lastErrorAt: number | null;
 }
@@ -121,6 +144,66 @@ export interface Link {
   kind: string;
   issuedOn: SessionRef;
   seenOn: SessionRef;
+  issuedAt: number;
+}
+
+/** Disk samples older than this are ignored by the trend. */
+export const TREND_WINDOW_MS = 7 * 86_400_000;
+/** Minimum span of samples before a time-left estimate is shown. */
+export const TREND_MIN_SPAN_MS = 6 * 3_600_000;
+export const SAMPLE_EVERY_MS = 10 * 60_000;
+
+export interface DiskTrend {
+  /** Days until the disk is full at the fitted rate; null when not filling up. */
+  daysLeft: number | null;
+  /** Fitted change of free space, bytes per day (negative: filling up). */
+  bytesPerDay: number;
+  spanMs: number;
+  samples: number;
+}
+
+/** Least-squares fit of free bytes over time; undefined until there is enough history. */
+export function fitDiskTrend(
+  samples: { ts: number; free: number }[],
+  minSpanMs = TREND_MIN_SPAN_MS,
+): DiskTrend | undefined {
+  if (samples.length < 3) return undefined;
+  const t0 = samples[0]!.ts;
+  const span = samples[samples.length - 1]!.ts - t0;
+  if (span < minSpanMs) return undefined;
+  const n = samples.length;
+  let sx = 0,
+    sy = 0,
+    sxx = 0,
+    sxy = 0;
+  for (const p of samples) {
+    const x = (p.ts - t0) / 86_400_000;
+    sx += x;
+    sy += p.free;
+    sxx += x * x;
+    sxy += x * p.free;
+  }
+  const den = n * sxx - sx * sx;
+  const slope = den === 0 ? 0 : (n * sxy - sx * sy) / den;
+  const last = samples[n - 1]!.free;
+  return {
+    daysLeft: slope < 0 ? last / -slope : null,
+    bytesPerDay: slope,
+    spanMs: span,
+    samples: n,
+  };
+}
+
+export interface AlertRow {
+  key: string;
+  type: string;
+  sensor: string | null;
+  title: string;
+  body: string;
+  data: Record<string, unknown>;
+  firstAt: number;
+  lastAt: number;
+  clearedAt: number | null;
 }
 
 type Row = Record<string, unknown>;
@@ -162,6 +245,7 @@ function toLink(r: Row): Link {
     kind: String(r.kind),
     issuedOn: { sensor: String(r.i_sensor), id: String(r.i_session) },
     seenOn: { sensor: String(r.s_sensor), id: String(r.s_session) },
+    issuedAt: Number(r.issued_at ?? 0),
   };
 }
 
@@ -181,12 +265,27 @@ export class HubStore {
       'PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;',
     );
     this.db.exec(SCHEMA);
+    // Hub databases from 0.4.1 lack these columns.
+    const cols = (this.db.prepare('PRAGMA table_info(sensor_state)').all() as Row[]).map((r) =>
+      String(r.name),
+    );
+    if (!cols.includes('last_contact'))
+      this.db.exec('ALTER TABLE sensor_state ADD COLUMN last_contact INTEGER');
     const p = (sql: string) => this.db.prepare(sql);
     this.st = {
       getState: p('SELECT * FROM sensor_state WHERE name = ?'),
       ensureState: p('INSERT OR IGNORE INTO sensor_state (name) VALUES (?)'),
       setCursor: p('UPDATE sensor_state SET epoch = ?, cursor = ? WHERE name = ?'),
       setHealth: p('UPDATE sensor_state SET health = ?, last_ok = ? WHERE name = ?'),
+      touch: p('UPDATE sensor_state SET last_contact = ? WHERE name = ?'),
+      lastSample: p('SELECT MAX(ts) AS ts FROM health_samples WHERE sensor = ?'),
+      addSample: p(
+        'INSERT OR REPLACE INTO health_samples (sensor, ts, free_bytes, total_bytes) VALUES (?, ?, ?, ?)',
+      ),
+      samples: p(
+        'SELECT ts, free_bytes FROM health_samples WHERE sensor = ? AND ts >= ? ORDER BY ts',
+      ),
+      trimSamples: p('DELETE FROM health_samples WHERE ts < ?'),
       setError: p('UPDATE sensor_state SET last_error = ?, last_error_at = ? WHERE name = ?'),
       getSession: p('SELECT * FROM sessions WHERE sensor = ? AND id = ?'),
       putSession: p(
@@ -215,11 +314,11 @@ export class HubStore {
       canariesOf: p('SELECT * FROM canaries WHERE sensor = ? AND session = ? ORDER BY issued_at'),
       putMarker: p('INSERT OR IGNORE INTO markers (core, sensor, session) VALUES (?, ?, ?)'),
       links: p(
-        'SELECT c.core, c.kind, c.sensor AS i_sensor, c.session AS i_session, m.sensor AS s_sensor, m.session AS s_session ' +
+        'SELECT c.core, c.kind, c.issued_at, c.sensor AS i_sensor, c.session AS i_session, m.sensor AS s_sensor, m.session AS s_session ' +
           'FROM markers m JOIN canaries c ON c.core = m.core WHERE NOT (c.sensor = m.sensor AND c.session = m.session)',
       ),
       newLinks: p(
-        'SELECT c.core, c.kind, c.sensor AS i_sensor, c.session AS i_session, m.sensor AS s_sensor, m.session AS s_session ' +
+        'SELECT c.core, c.kind, c.issued_at, c.sensor AS i_sensor, c.session AS i_session, m.sensor AS s_sensor, m.session AS s_session ' +
           'FROM markers m JOIN canaries c ON c.core = m.core WHERE m.notified = 0 AND NOT (c.sensor = m.sensor AND c.session = m.session)',
       ),
       notify: p('UPDATE markers SET notified = 1 WHERE core = ? AND sensor = ? AND session = ?'),
@@ -241,6 +340,7 @@ export class HubStore {
       cursor: Number(r.cursor ?? 0),
       health: json(r.health),
       lastOk: r.last_ok == null ? null : Number(r.last_ok),
+      lastContact: r.last_contact == null ? null : Number(r.last_contact),
       lastError: (r.last_error as string | null) ?? null,
       lastErrorAt: r.last_error_at == null ? null : Number(r.last_error_at),
     };
@@ -254,6 +354,25 @@ export class HubStore {
   setHealth(name: string, health: Record<string, unknown>, at: number): void {
     this.st.ensureState!.run(name);
     this.st.setHealth!.run(JSON.stringify(health), at, name);
+  }
+
+  /** Records a successful reply from the sensor. */
+  touch(name: string, at: number): void {
+    this.st.ensureState!.run(name);
+    this.st.touch!.run(at, name);
+  }
+
+  /** Keeps a disk sample, at most one every SAMPLE_EVERY_MS per sensor. */
+  addDiskSample(name: string, at: number, freeBytes: number, totalBytes: number): void {
+    const last = (this.st.lastSample!.get(name) as Row | undefined)?.ts;
+    if (last != null && at - Number(last) < SAMPLE_EVERY_MS) return;
+    this.st.addSample!.run(name, at, Math.round(freeBytes), Math.round(totalBytes));
+    this.st.trimSamples!.run(at - 2 * TREND_WINDOW_MS);
+  }
+
+  diskTrend(name: string, now: number): DiskTrend | undefined {
+    const rows = this.st.samples!.all(name, now - TREND_WINDOW_MS) as Row[];
+    return fitDiskTrend(rows.map((r) => ({ ts: Number(r.ts), free: Number(r.free_bytes) })));
   }
 
   setError(name: string, message: string, at: number): void {
@@ -471,5 +590,174 @@ export class HubStore {
       if (o) o.tokens += Number(r.t ?? 0);
     }
     return out;
+  }
+
+  /** Sessions active in the window, per category. */
+  activeByCategory(sensor: string, since: number): Record<string, number> {
+    const out: Record<string, number> = {};
+    for (const r of this.db
+      .prepare(
+        'SELECT category, COUNT(*) AS n FROM sessions WHERE sensor = ? AND last_seen >= ? GROUP BY category',
+      )
+      .all(sensor, since) as Row[])
+      out[String(r.category)] = Number(r.n);
+    return out;
+  }
+
+  /** Requests per Host-header port in the window (requests from traps that record it). */
+  ports(sensor: string, since: number): Record<string, number> {
+    const out: Record<string, number> = {};
+    for (const r of this.db
+      .prepare(
+        "SELECT json_extract(data, '$.port') AS port, COUNT(*) AS n FROM requests " +
+          "WHERE sensor = ? AND ts >= ? AND json_extract(data, '$.port') IS NOT NULL GROUP BY port",
+      )
+      .all(sensor, since) as Row[])
+      out[String(r.port)] = Number(r.n);
+    return out;
+  }
+
+  /** Sessions first seen and tokens of sessions active since `since`, fleet-wide. */
+  totalsSince(since: number): { sessions: number; tokens: number } {
+    const a = this.db
+      .prepare('SELECT COUNT(*) AS n FROM sessions WHERE created_at >= ?')
+      .get(since) as Row;
+    const b = this.db
+      .prepare('SELECT COALESCE(SUM(tokens), 0) AS t FROM sessions WHERE last_seen >= ?')
+      .get(since) as Row;
+    return { sessions: Number(a.n), tokens: Number(b.t) };
+  }
+
+  /** Every canary the hub saw issued (newest first), with where it was presented again. */
+  canaries(limit = 1000): (Record<string, unknown> & { reusedOn: SessionRef[] })[] {
+    const rows = this.db
+      .prepare('SELECT * FROM canaries ORDER BY issued_at DESC LIMIT ?')
+      .all(limit) as Row[];
+    const uses = new Map<string, SessionRef[]>();
+    for (const l of this.links()) {
+      const k = `${l.core}\u0000${l.issuedOn.sensor}`;
+      if (!uses.has(k)) uses.set(k, []);
+      uses.get(k)!.push(l.seenOn);
+    }
+    return rows.map((r) => ({
+      core: r.core,
+      sensor: r.sensor,
+      session: r.session,
+      kind: r.kind,
+      token: r.token,
+      path: r.path,
+      issuedAt: Number(r.issued_at),
+      reusedOn: uses.get(`${String(r.core)}\u0000${String(r.sensor)}`) ?? [],
+    }));
+  }
+
+  /** Sessions active since `since` with their first request paths, oldest first. */
+  recentSessionPaths(
+    since: number,
+    paths = 8,
+  ): { sensor: string; id: string; ip: string; start: number; paths: string[] }[] {
+    const rows = this.db
+      .prepare(
+        'SELECT sensor, id, ip, created_at FROM sessions WHERE last_seen >= ? ORDER BY created_at LIMIT 5000',
+      )
+      .all(since) as Row[];
+    const q = this.db.prepare(
+      "SELECT json_extract(data, '$.path') AS path FROM requests WHERE sensor = ? AND session = ? ORDER BY idx LIMIT ?",
+    );
+    return rows.map((r) => ({
+      sensor: String(r.sensor),
+      id: String(r.id),
+      ip: String(r.ip ?? ''),
+      start: Number(r.created_at),
+      paths: (q.all(r.sensor as string, r.id as string, paths) as Row[]).map((x) => String(x.path)),
+    }));
+  }
+
+  /** Requests per decoy node (the page the trap served) since `since`. */
+  nodeCounts(since: number, sensor?: string, limit = 8): { node: string; requests: number }[] {
+    const filter = sensor ? 'AND sensor = ?' : '';
+    return (
+      this.db
+        .prepare(
+          `SELECT json_extract(data, '$.node') AS node, COUNT(*) AS n FROM requests WHERE ts >= ? ${filter} ` +
+            'GROUP BY node ORDER BY n DESC LIMIT ?',
+        )
+        .all(...(sensor ? [since, sensor, limit] : [since, limit])) as Row[]
+    ).map((r) => ({ node: String(r.node ?? ''), requests: Number(r.n) }));
+  }
+
+  /** Other sessions from this address. */
+  sessionsByIp(ip: string, limit = 50): StoredSession[] {
+    return (
+      this.db
+        .prepare('SELECT * FROM sessions WHERE ip = ? ORDER BY last_seen DESC LIMIT ?')
+        .all(ip, limit) as Row[]
+    ).map(toSession);
+  }
+
+  // --- alerts ----------------------------------------------------------------------
+
+  /** Raise or refresh the given conditions; clear the active ones that are gone. */
+  syncAlerts(
+    current: {
+      key: string;
+      type: string;
+      sensor: string | null;
+      title: string;
+      body: string;
+      data: Record<string, unknown>;
+    }[],
+    now: number,
+  ): void {
+    const keys = new Set(current.map((c) => c.key));
+    this.db.exec('BEGIN');
+    try {
+      const up = this.db.prepare(
+        'INSERT INTO alerts (key, type, sensor, title, body, data, first_at, last_at, cleared_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL) ' +
+          'ON CONFLICT(key) DO UPDATE SET title = excluded.title, body = excluded.body, data = excluded.data, last_at = excluded.last_at, ' +
+          'cleared_at = NULL, first_at = CASE WHEN alerts.cleared_at IS NULL THEN alerts.first_at ELSE excluded.first_at END',
+      );
+      for (const c of current)
+        up.run(c.key, c.type, c.sensor, c.title, c.body, JSON.stringify(c.data), now, now);
+      const clear = this.db.prepare('UPDATE alerts SET cleared_at = ? WHERE key = ?');
+      for (const r of this.db
+        .prepare('SELECT key FROM alerts WHERE cleared_at IS NULL')
+        .all() as Row[])
+        if (!keys.has(String(r.key))) clear.run(now, r.key as string);
+      this.db.exec('COMMIT');
+    } catch (e) {
+      this.db.exec('ROLLBACK');
+      throw e;
+    }
+  }
+
+  alerts(limit = 500): AlertRow[] {
+    return (
+      this.db
+        .prepare('SELECT * FROM alerts ORDER BY (cleared_at IS NULL) DESC, last_at DESC LIMIT ?')
+        .all(limit) as Row[]
+    ).map((r) => ({
+      key: String(r.key),
+      type: String(r.type),
+      sensor: (r.sensor as string | null) ?? null,
+      title: String(r.title),
+      body: String(r.body),
+      data: json(r.data) ?? {},
+      firstAt: Number(r.first_at),
+      lastAt: Number(r.last_at),
+      clearedAt: r.cleared_at == null ? null : Number(r.cleared_at),
+    }));
+  }
+
+  /** Events of the given types, newest first. */
+  eventsOfType(types: string[], since: number, limit = 200): HubEvent[] {
+    if (!types.length) return [];
+    return (
+      this.db
+        .prepare(
+          `SELECT * FROM events WHERE type IN (${types.map(() => '?').join(',')}) AND ts >= ? ORDER BY seq DESC LIMIT ?`,
+        )
+        .all(...types, since, limit) as Row[]
+    ).map(toEvent);
   }
 }

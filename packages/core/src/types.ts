@@ -34,6 +34,11 @@ export interface RequestLogEntry {
   path: string;
   /** Raw query string (truncated). */
   query: string;
+  /**
+   * Port named in the Host header (80/443 when it names none). Behind a port mapping this is
+   * what the client asked for, which is usually, but not always, the port it connected to.
+   */
+  port?: number;
   node: string;
   status: number;
   delayMs: number;

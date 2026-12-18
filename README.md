@@ -61,7 +61,7 @@ different traps tied together because one used fake credentials another trap han
 traps the same `AGENT_TRAP_SECRET`). Traps never depend on it; stop the hub and they carry on.
 
 ```bash
-npx agent-trap hub add zurich http://localhost:9091 --token <its /data/hub-token> --region zrh
+npx agent-trap hub add zurich http://localhost:9091 --token=<its /data/hub-token> --region=zrh
 npx agent-trap hub    # http://127.0.0.1:9000
 ```
 

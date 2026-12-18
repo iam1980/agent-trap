@@ -1,8 +1,11 @@
 // agent-trap hub console. Read-only. Every value shown here is attacker-controlled
 // (user agents, paths, IPs, captured fields) or sensor-controlled, so the DOM is built
-// exclusively with textContent / setAttribute. No HTML-parsing DOM APIs anywhere.
+// exclusively with textContent / setAttribute. No HTML-parsing DOM APIs anywhere, and
+// class names and CSS values never come from data.
 (function () {
   'use strict';
+
+  // --- helpers ----------------------------------------------------------------------------
 
   function h(tag, attrs) {
     var el = document.createElement(tag);
@@ -30,6 +33,13 @@
       );
   }
 
+  // Replace an element's children; arrays are flattened like h() does.
+  function fill(el) {
+    el.replaceChildren();
+    for (var i = 1; i < arguments.length; i++) add(el, arguments[i]);
+    return el;
+  }
+
   function api(path) {
     return fetch(path, {
       credentials: 'same-origin',
@@ -45,8 +55,26 @@
     var el = document.createElementNS(SVG, tag);
     for (var k in attrs)
       if (Object.prototype.hasOwnProperty.call(attrs, k)) el.setAttribute(k, String(attrs[k]));
+    for (var i = 2; i < arguments.length; i++) if (arguments[i]) el.appendChild(arguments[i]);
     return el;
   }
+  function icon(paths, size) {
+    var s = svg('svg', {
+      width: size || 18,
+      height: size || 18,
+      viewBox: '0 0 24 24',
+      fill: 'none',
+      stroke: 'currentColor',
+      'stroke-width': 1.7,
+      'aria-hidden': 'true',
+    });
+    paths.forEach(function (d) {
+      s.appendChild(svg('path', { d: d }));
+    });
+    return s;
+  }
+  var ARROW = ['M5 12h14', 'M13 6l6 6-6 6'];
+  var OUT = ['M7 17 17 7', 'M8 7h9v9'];
 
   function str(v) {
     return v == null ? '' : String(v);
@@ -57,22 +85,48 @@
   }
   function ago(ts) {
     if (!ts) return 'never';
-    var s = Math.max(0, Math.round((Date.now() - ts) / 1000));
-    if (s < 60) return s + 's ago';
-    if (s < 3600) return Math.round(s / 60) + 'm ago';
-    if (s < 86400) return Math.round(s / 3600) + 'h ago';
-    return Math.round(s / 86400) + 'd ago';
+    return age(Date.now() - ts) + ' ago';
+  }
+  function age(ms) {
+    var s = Math.max(0, Math.round(ms / 1000));
+    if (s < 60) return s + 's';
+    if (s < 3600) return Math.round(s / 60) + 'm';
+    if (s < 86400) return Math.round(s / 3600) + 'h';
+    return Math.round(s / 86400) + 'd';
+  }
+  // "2 S", "14 MIN", "3 H", "2 D" (instrument style).
+  function ageCaps(ms) {
+    var s = Math.max(0, Math.round(ms / 1000));
+    if (s < 60) return s + ' S';
+    if (s < 3600) return Math.round(s / 60) + ' MIN';
+    if (s < 172800) return Math.round(s / 3600) + ' H';
+    return Math.round(s / 86400) + ' D';
+  }
+  function span(ms) {
+    var m = Math.max(1, Math.round(ms / 60000));
+    if (m < 60) return m + ' min';
+    var hr = Math.floor(m / 60);
+    if (hr < 48) return hr + ' h' + (m % 60 ? ' ' + (m % 60) + ' min' : '');
+    return Math.round(hr / 24) + ' days';
   }
   function time(ts) {
     return ts ? new Date(num(ts)).toISOString().replace('T', ' ').slice(0, 19) : '';
+  }
+  function clock(ts) {
+    return new Date(num(ts)).toISOString().slice(11, 19);
+  }
+  function hm(ts) {
+    return new Date(num(ts)).toISOString().slice(11, 16);
+  }
+  var MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  function shortDay(iso) {
+    var m = /^(\d{4})-(\d{2})-(\d{2})/.exec(str(iso));
+    return m ? MONTHS[Number(m[2]) - 1] + ' ' + Number(m[3]) : str(iso);
   }
   // The trap stores the raw query string, with or without its "?".
   function qs(q) {
     q = str(q);
     return q ? (q.charAt(0) === '?' ? q : '?' + q) : '';
-  }
-  function clock(ts) {
-    return new Date(num(ts)).toISOString().slice(11, 19);
   }
   function compact(n) {
     n = num(n);
@@ -81,22 +135,65 @@
     return String(n);
   }
   function plural(n, one, many) {
-    return n + ' ' + (n === 1 ? one : many);
+    return n.toLocaleString() + ' ' + (n === 1 ? one : many);
   }
-  function duration(sec) {
-    sec = num(sec);
-    if (sec < 3600) return Math.max(1, Math.round(sec / 60)) + ' min';
-    if (sec < 86400) return Math.round(sec / 3600) + ' h';
-    return Math.floor(sec / 86400) + ' d ' + Math.round((sec % 86400) / 3600) + ' h';
+  var WORDS = ['no', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine'];
+  function words(n) {
+    return WORDS[n] || String(n);
   }
-  function gb(bytes) {
+  function listing(xs) {
+    if (xs.length <= 1) return xs.join('');
+    return xs.slice(0, -1).join(', ') + ' and ' + xs[xs.length - 1];
+  }
+  function gbNum(bytes) {
     bytes = num(bytes);
-    return (bytes / 1e9).toFixed(bytes >= 1e10 ? 0 : 1) + ' GB';
+    return (bytes / 1e9).toFixed(bytes >= 1e10 ? 0 : 1);
   }
   // CSP forbids inline style attributes; the CSSOM property is allowed.
   function sized(el, prop, pct) {
     el.style[prop] = Math.max(0, Math.min(100, num(pct))) + '%';
     return el;
+  }
+  function pretty(node) {
+    var s = str(node).replace(/[-_]+/g, ' ').trim();
+    if (s === 'miss') return 'Not found';
+    return s ? s.charAt(0).toUpperCase() + s.slice(1) : '—';
+  }
+  function pref(key, value) {
+    try {
+      if (value === undefined) return window.localStorage.getItem(key);
+      window.localStorage.setItem(key, value);
+    } catch {
+      /* storage unavailable */
+    }
+    return null;
+  }
+  function download(name, type, text) {
+    var a = h('a', { download: name, href: URL.createObjectURL(new Blob([text], { type: type })) });
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  }
+  function copy(text, button) {
+    var done = function (ok) {
+      var label = button.getAttribute('data-label') || button.textContent;
+      button.setAttribute('data-label', label);
+      var span = button.querySelector('.label');
+      if (span) span.textContent = ok ? 'Copied' : 'Copy failed';
+      setTimeout(function () {
+        if (span) span.textContent = label;
+      }, 1600);
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText)
+      navigator.clipboard.writeText(text).then(
+        function () {
+          done(true);
+        },
+        function () {
+          done(false);
+        },
+      );
+    else done(false);
   }
 
   var CAT = {
@@ -134,41 +231,7 @@
     return h('span', { class: 'badge ' + l, text: score != null ? str(score) : l });
   }
 
-  function spark(values) {
-    var max = Math.max.apply(null, values.concat([1]));
-    return h(
-      'span',
-      { class: 'spark', 'aria-hidden': 'true' },
-      values.map(function (v) {
-        return sized(
-          h('i', v ? null : { class: 'zero' }),
-          'height',
-          v ? Math.max(8, (v / max) * 100) : 3,
-        );
-      }),
-    );
-  }
-
-  function diskBlock(d) {
-    if (!d || typeof d.freePct !== 'number') return null;
-    var level = d.freePct < 15 ? ' low' : d.freePct < 30 ? ' warn' : '';
-    return h(
-      'div',
-      { class: 'disk' + level },
-      h('span', { class: 'mono-label', text: 'Disk free' }),
-      h('span', { class: 'pct', text: d.freePct + '%' }),
-      h('span', { class: 'meter' }, sized(h('i'), 'width', d.freePct)),
-      h('span', { class: 'small', text: gb(d.freeBytes) + ' of ' + gb(d.totalBytes) }),
-      level
-        ? h('span', {
-            class: 'note',
-            text: level === ' low' ? 'Low: prune data or grow the disk' : 'Getting full',
-          })
-        : null,
-    );
-  }
-
-  function table(cols, rows, empty) {
+  function table(cols, rows, empty, cls) {
     var tbody = h('tbody');
     if (!rows.length)
       tbody.appendChild(
@@ -182,7 +245,7 @@
       { class: 'table-box' },
       h(
         'table',
-        { class: 'sessions' },
+        { class: 'sessions' + (cls ? ' ' + cls : '') },
         h(
           'thead',
           null,
@@ -204,7 +267,8 @@
       {
         class: 'row',
         tabindex: 0,
-        onclick: function () {
+        onclick: function (e) {
+          if (e.target && e.target.closest && e.target.closest('a')) return;
           location.hash = href;
         },
       },
@@ -218,224 +282,505 @@
   function sessionHref(sensor, id) {
     return '#/s/' + encodeURIComponent(sensor) + '/' + encodeURIComponent(id);
   }
+  function actorHref(id) {
+    return '#/actors/' + encodeURIComponent(id);
+  }
+  function sensorHref(name) {
+    return '#/sensor/' + encodeURIComponent(name);
+  }
+  function hbar(pct, cls) {
+    return h(
+      'span',
+      { class: 'hbar' },
+      h('span', { class: 'hbar-axis' }),
+      sized(h('span', { class: 'hbar-fill' + (cls ? ' ' + cls : '') }), 'width', pct),
+    );
+  }
+  function pageHead(title, sub, controls) {
+    return h(
+      'div',
+      { class: 'page-head' },
+      h('div', null, h('h1', { text: title }), sub ? h('p', { class: 'sub', text: sub }) : null),
+      controls ? h('div', { class: 'controls' }, controls) : null,
+    );
+  }
+  function sectionLabel(text) {
+    return h('div', { class: 'sec-label', text: text });
+  }
+
+  // --- shell --------------------------------------------------------------------------------
 
   var main = document.getElementById('main');
   var statsEl = document.getElementById('stats');
   var hubInfo = document.getElementById('hub-info');
   var banner = document.getElementById('banner');
-  var state = { fleet: null, timer: null, gen: 0, live: null };
+  var themeEl = document.getElementById('theme');
+  var state = { fleet: null, timer: null, gen: 0 };
 
   function setMain() {
-    main.replaceChildren.apply(main, arguments);
+    fill(main, Array.prototype.slice.call(arguments));
   }
   function fail(e) {
+    var msg = e && e.message ? e.message : String(e);
     setMain(
-      h('p', { class: 'error', text: 'Could not load: ' + (e && e.message ? e.message : e) }),
+      h(
+        'div',
+        { class: 'page-main' },
+        msg === 'HTTP 404'
+          ? pageHead(
+              'Not found',
+              'Nothing here: it may have been pruned, or the link is from another hub.',
+              h('a', { href: '#/', text: '← Fleet' }),
+            )
+          : h('p', { class: 'error', text: 'Could not load: ' + msg }),
+      ),
     );
   }
 
-  function hero(eyebrow, title, lede, cells) {
-    return h(
-      'section',
-      { class: 'hero' },
-      h(
-        'div',
-        { class: 'hero-main' },
-        h('div', { class: 'eyebrow' }, eyebrow),
-        h('h1', { class: 'display', text: title }),
-        lede ? h('p', { class: 'lede', text: lede }) : null,
-      ),
-      cells ? h('div', { class: 'hero-cells' }, cells) : null,
+  // Light is the default whatever the OS prefers; dark is an option.
+  function theme(t) {
+    t = t === 'dark' ? 'dark' : 'light';
+    document.documentElement.setAttribute('data-theme', t);
+    pref('hub.theme', t);
+    fill(
+      themeEl,
+      ['light', 'dark'].map(function (x) {
+        return h('button', {
+          type: 'button',
+          class: 'theme-btn' + (x === t ? ' on' : ''),
+          'aria-pressed': x === t ? 'true' : 'false',
+          text: x === 'light' ? 'Light' : 'Dark',
+          onclick: function () {
+            theme(x);
+          },
+        });
+      }),
     );
   }
-  function liveEyebrow(label, right) {
-    return [
-      h('span', null, h('i', { class: 'live-dot' }), label),
-      h('span', { text: right || '' }),
-    ];
+  theme(pref('hub.theme'));
+
+  function dismissed() {
+    try {
+      var v = JSON.parse(pref('hub.dismissed') || '[]');
+      return Array.isArray(v) ? v : [];
+    } catch {
+      return [];
+    }
+  }
+  function renderBanner(b) {
+    if (!b || dismissed().indexOf(b.seq) >= 0) {
+      banner.hidden = true;
+      fill(banner);
+      return;
+    }
+    fill(
+      banner,
+      h('b', { text: 'Canary reused across sensors' }),
+      h('span', {
+        text:
+          'A ' +
+          str(b.kind || 'credential').replace(/_/g, ' ') +
+          ' issued on ' +
+          str(b.issuedOn) +
+          ' was used on ' +
+          str(b.seenOn) +
+          ' ' +
+          ago(b.ts),
+      }),
+      b.actor ? h('a', { href: actorHref(b.actor), text: 'Open actor ' + str(b.actor) }) : null,
+      h('button', {
+        type: 'button',
+        class: 'dismiss',
+        'aria-label': 'Dismiss',
+        text: '×',
+        onclick: function () {
+          pref('hub.dismissed', JSON.stringify(dismissed().concat([b.seq]).slice(-50)));
+          renderBanner(b);
+        },
+      }),
+    );
+    banner.hidden = false;
   }
 
   function loadFleet() {
     return api('api/fleet').then(function (f) {
       state.fleet = f;
-      statsEl.replaceChildren(
-        h('div', { class: 'label', text: 'Tokens burned' }),
-        h('div', { class: 'value', text: compact(f.totals.tokens) }),
+      fill(
+        statsEl,
+        h('div', { class: 'label', text: 'Tokens burned · 30 d' }),
+        h('div', { class: 'value', text: compact(f.totals.tokens30) }),
       );
-      hubInfo.replaceChildren(
+      fill(
+        hubInfo,
         h('span', { class: 'mark', text: 'H' }),
         h(
           'span',
           { class: 'who' },
-          h('span', { text: 'Fleet hub' }),
+          h('span', { text: 'Local hub' }),
           h('span', {
             class: 'sub',
             text:
-              (f.hub ? 'v' + f.hub.version + ' · ' : '') +
-              f.totals.online +
-              '/' +
-              f.totals.sensors +
-              ' sensors online',
+              (f.hub ? str(f.hub.host) + ':' + str(f.hub.port) + ' · ' : '') +
+              plural(f.totals.sensors, 'sensor', 'sensors'),
           }),
         ),
       );
-      var off = f.sensors.filter(function (s) {
-        return s.status === 'offline';
-      });
-      var low = f.sensors.filter(function (s) {
-        return s.health && s.health.disk && num(s.health.disk.freePct) < 15;
-      });
-      var msgs = [];
-      if (off.length)
-        msgs.push(
-          plural(off.length, 'sensor', 'sensors') +
-            ' offline: ' +
-            off
-              .map(function (s) {
-                return s.name;
-              })
-              .join(', '),
-        );
-      if (low.length)
-        msgs.push(
-          'Low disk on ' +
-            low
-              .map(function (s) {
-                return s.name;
-              })
-              .join(', '),
-        );
-      if (msgs.length) {
-        banner.replaceChildren(
-          h('b', { text: 'Attention' }),
-          h('span', { text: msgs.join('. ') + '.' }),
-        );
-        banner.hidden = false;
-      } else banner.hidden = true;
+      renderBanner(f.banner);
       return f;
     });
   }
 
-  // --- Fleet ----------------------------------------------------------------------------
+  // --- Fleet --------------------------------------------------------------------------------
 
-  function sensorCard(s) {
-    var x = s.health || {};
-    var status = /^(online|offline|connecting)$/.test(s.status) ? s.status : 'offline';
-    var agents = num(s.byCategory && s.byCategory['ai-agent']);
+  function diskNote(s, d) {
+    var trend = d.trend;
+    var pct = num(d.freePct);
+    var est = '';
+    if (trend && trend.daysLeft != null) {
+      var days = num(trend.daysLeft);
+      est =
+        days >= 730
+          ? Math.round(days / 365) + ' YEARS'
+          : days >= 60
+            ? Math.round(days / 30) + ' MONTHS'
+            : Math.max(1, Math.round(days)) + ' DAYS';
+    }
+    if (s.silent || s.status !== 'online')
+      return s.lastContact ? 'AS OF ' + ageCaps(Date.now() - s.lastContact) + ' AGO' : 'NO DATA';
+    if (pct < 15) return est ? 'LOW · ≈ ' + est : 'LOW';
+    if (est) return '≈ ' + est + ' LEFT';
+    return trend ? 'NOT FILLING UP' : '—';
+  }
+
+  function diskBox(s) {
+    var d = s.disk || {};
+    var has = typeof d.freePct === 'number';
+    var pct = num(d.freePct);
+    var stale = s.silent || s.status !== 'online';
+    var level = !has ? ' none' : stale ? ' stale' : pct < 15 ? ' low' : pct < 30 ? ' warn' : '';
+    var note = has ? diskNote(s, d) : 'NO DATA';
     return h(
-      'article',
-      { class: 'sensor ' + status },
-      h(
-        'div',
-        { class: 'sensor-head' },
-        h('span', { class: 'status-dot ' + status, title: status }),
-        h('a', {
-          class: 'sensor-name',
-          href: '#/sensor/' + encodeURIComponent(s.name),
-          text: s.name,
-        }),
-        h('span', { class: 'mono-label', text: s.region || '' }),
-      ),
-      h(
-        'div',
-        { class: 'sensor-sub mono' },
-        h('span', { text: status.toUpperCase() }),
-        h('span', { text: typeof x.version === 'string' ? 'v' + x.version : '' }),
-        h('span', {
-          text: status === 'online' ? 'up ' + duration(x.uptimeSec) : 'last ok ' + ago(s.lastOk),
-        }),
-      ),
-      s.lastError && status !== 'online'
-        ? h('p', { class: 'error small', text: s.lastError })
-        : null,
-      h(
-        'dl',
-        { class: 'spec sensor-spec' },
-        h('dt', { text: 'Sessions' }),
-        h('dd', { text: num(s.sessions).toLocaleString() }),
-        h('dt', { text: 'AI agents' }),
-        h('dd', { text: agents.toLocaleString() }),
-        h('dt', { text: 'Tokens burned' }),
-        h('dd', { text: compact(s.tokens) }),
-        h('dt', { text: 'Last visitor' }),
-        h('dd', { text: s.lastSeen ? ago(s.lastSeen) : '—' }),
-      ),
-      h(
-        'div',
-        { class: 'sensor-spark' },
-        h('span', { class: 'mono-label', text: 'Requests · 48 h' }),
-        spark(s.hourly || []),
-      ),
-      diskBlock(x.disk) ||
-        h(
-          'div',
-          { class: 'disk unknown' },
-          h('span', { class: 'mono-label', text: 'Disk free' }),
-          h('span', { class: 'pct', text: '—' }),
-        ),
+      'span',
+      { class: 'dbox' + level },
+      h('span', { class: 'dlabel', text: 'DISK FREE' }),
+      h('span', { class: 'dpct', text: has ? pct + '%' : '—' }),
+      h('span', { class: 'dmeter' }, sized(h('i'), 'width', has ? pct : 0)),
+      h('span', {
+        text: has ? gbNum(d.freeBytes) + ' OF ' + gbNum(d.totalBytes) + ' GB' : '',
+      }),
+      h('span', {
+        class: 'dnote',
+        title:
+          note === '—'
+            ? 'Time left appears after about 6 hours of disk samples'
+            : 'Linear trend of the last 7 days of free space',
+        text: note,
+      }),
     );
   }
 
-  function fleetView(gen) {
-    Promise.all([loadFleet(), api('api/events?limit=12')])
-      .then(function (r) {
-        if (gen !== state.gen) return;
-        var f = r[0],
-          events = r[1].events;
-        var t = f.totals;
-        var cells = ORDER.map(function (c, i) {
-          return h(
-            'a',
-            { class: 'cell tile ' + c, href: '#/sessions/' + c },
+  function bars48(values) {
+    var max = Math.max.apply(null, values.concat([1]));
+    return h(
+      'span',
+      { class: 'bars48', 'aria-hidden': 'true' },
+      values.map(function (v) {
+        return sized(
+          h('i', v ? null : { class: 'zero' }),
+          'height',
+          v ? Math.max(6, (v / max) * 100) : 4,
+        );
+      }),
+    );
+  }
+
+  function instrument(s, i) {
+    var live = s.status === 'online' && !s.silent;
+    var status = live
+      ? '● LIVE · ' + ageCaps(Date.now() - (s.lastContact || s.lastOk || Date.now()))
+      : s.status === 'connecting'
+        ? '○ CONNECTING'
+        : s.lastContact
+          ? '○ SILENT · ' + ageCaps(Date.now() - s.lastContact)
+          : '○ UNREACHABLE';
+    var who = s.who24 || {};
+    var mixKeys = ['ai-agent', 'scanner', 'human', 'crawler'];
+    var mixMax = Math.max.apply(
+      null,
+      mixKeys
+        .map(function (k) {
+          return num(who[k]);
+        })
+        .concat([1]),
+    );
+    var ports = s.ports24
+      ? Object.keys(s.ports24).sort(function (a, b) {
+          return Number(a) - Number(b);
+        })
+      : [];
+    return h(
+      'a',
+      {
+        class: 'inst' + (live ? '' : ' silent'),
+        href: sensorHref(s.name),
+        'aria-label': 'Sensor ' + s.name,
+      },
+      h(
+        'span',
+        { class: 'row' },
+        h('span', { class: 'k', text: 'SENSOR ' + (i < 9 ? '0' : '') + (i + 1) }),
+        h('span', {
+          class: 'k',
+          title: s.outdated ? 'Older than the newest sensor in the fleet' : null,
+          text: (s.version ? s.version : '—') + (s.outdated ? ' ↑' : ''),
+        }),
+      ),
+      h('span', {
+        class:
+          'iname' + (str(s.name).length > 13 ? ' xlong' : str(s.name).length > 9 ? ' long' : ''),
+        title: s.name,
+        text: str(s.name).toUpperCase(),
+      }),
+      h(
+        'span',
+        { class: 'row' },
+        h('span', { class: 'k', text: 'REGION' }),
+        h('span', { text: s.region ? str(s.region).toUpperCase() : '—' }),
+      ),
+      h(
+        'span',
+        { class: 'row' },
+        h('span', { class: 'k', text: 'STATUS' }),
+        h('span', {
+          class: live ? 'ok' : s.status === 'connecting' ? 'k' : 'amber',
+          title: s.lastError || null,
+          text: status,
+        }),
+      ),
+      diskBox(s),
+      h(
+        'span',
+        { class: 'stack' },
+        h('span', { class: 'k', text: 'REQUESTS · 48 H' }),
+        bars48(s.hourly || []),
+      ),
+      ports.length
+        ? h(
+            'span',
+            { class: 'stack' },
+            h('span', {
+              class: 'k',
+              title:
+                'Ports named in the Host header of requests in the last 24 h (80 when none is named)',
+              text: 'PORTS IN HOST · 24 H',
+            }),
             h(
               'span',
-              { class: 'cell-top' },
-              h('span', { text: 'CATEGORY 0' + (i + 1) }),
-              h('span', { text: 'ALL' }),
+              { class: 'chips' },
+              ports.map(function (p) {
+                return h('span', {
+                  class: 'chip on',
+                  title: num(s.ports24[p]).toLocaleString() + ' requests',
+                  text: p,
+                });
+              }),
             ),
-            h('span', { class: 'cell-name', text: SHORT[c] }),
-            h('span', { class: 'cell-n tile-n', text: num(t.byCategory[c]) }),
+          )
+        : null,
+      h(
+        'span',
+        { class: 'stack' },
+        h('span', { class: 'k', text: 'WHO · 24 H' }),
+        mixKeys.map(function (k) {
+          return h(
+            'span',
+            { class: 'mix' },
+            h('span', { text: SHORT[k].toUpperCase() }),
+            hbar((num(who[k]) / mixMax) * 100, k),
+            h('span', { class: 'n', text: num(who[k]) }),
           );
-        });
-        var agents = num(t.byCategory['ai-agent']);
+        }),
+      ),
+      h(
+        'span',
+        { class: 'row end' },
+        h('span', { class: 'k', text: 'TOKENS' }),
+        h('span', { text: s.tokens ? compact(s.tokens) : '—' }),
+      ),
+    );
+  }
+
+  var CARD_LINK = {
+    canary: function (c) {
+      return c.data && c.data.actor ? [actorHref(c.data.actor), 'Actor ' + c.data.actor] : null;
+    },
+    campaign: function () {
+      return ['#/live', 'Watch the live feed'];
+    },
+    silent: function (c) {
+      return c.sensor ? [sensorHref(c.sensor), c.sensor] : null;
+    },
+    disk: function (c) {
+      return c.sensor ? [sensorHref(c.sensor), c.sensor] : null;
+    },
+    version: function () {
+      return [
+        'https://github.com/iam1980/agent-trap/blob/main/deploy/README.md#on-a-vps-internet-wide-scanners',
+        'How to update',
+      ];
+    },
+  };
+  function attentionCard(c) {
+    var l = CARD_LINK[c.type] ? CARD_LINK[c.type](c) : null;
+    var ext = l && /^https:/.test(l[0]);
+    return h(
+      'div',
+      { class: 'eye ' + (CARD_LINK[c.type] ? 'eye-' + c.type : '') },
+      h('h3', { text: str(c.title) }),
+      h(
+        'p',
+        null,
+        str(c.body) + ' ',
+        l
+          ? h('a', {
+              href: l[0],
+              text: l[1],
+              target: ext ? '_blank' : null,
+              rel: ext ? 'noopener noreferrer' : null,
+            })
+          : null,
+      ),
+    );
+  }
+
+  function nextPort(sensors) {
+    var max = 9090;
+    sensors.forEach(function (s) {
+      var m = /^https?:\/\/(localhost|127\.0\.0\.1):(\d+)/.exec(str(s.url));
+      if (m) max = Math.max(max, Number(m[2]));
+    });
+    return max + 1;
+  }
+  var SETUP_URL =
+    'https://raw.githubusercontent.com/iam1980/agent-trap/main/deploy/vps/setup-ubuntu.sh';
+  function addTrapCommands(port) {
+    return [
+      '# on the new VPS (same secret as your other traps)',
+      'curl -fsSLO ' + SETUP_URL + ' && sudo AGENT_TRAP_SECRET=<fleet secret> bash setup-ubuntu.sh',
+      '# on this machine',
+      'ssh -fN -L ' + port + ':127.0.0.1:9090 root@<vps-ip>',
+      // The image is distroless: no shell, no cat. Its own node prints the token.
+      'ssh root@<vps-ip> "sudo docker exec agent-trap /nodejs/bin/node -e ' +
+        "\\\"process.stdout.write(require('fs').readFileSync('/data/hub-token','utf8'))\\\"\"",
+      'agent-trap hub add <name> http://localhost:' + port + ' --token=<hub-token>',
+    ].join('\n');
+  }
+  function copyBox(text) {
+    var btn = h(
+      'button',
+      { type: 'button', class: 'copy' },
+      icon(['M8 8h12v12H8z', 'M16 8V4H4v12h4']),
+      h('span', { class: 'label', text: 'Copy commands' }),
+    );
+    btn.addEventListener('click', function () {
+      copy(text, btn);
+    });
+    return h('div', { class: 'cmd' }, h('pre', { text: text }), btn);
+  }
+
+  function fleetView(gen) {
+    loadFleet()
+      .then(function (f) {
+        if (gen !== state.gen) return;
+        var t = f.totals;
+        var regions = (t.regions || []).map(str);
+        var max = Math.max.apply(
+          null,
+          f.daily
+            .map(function (d) {
+              return num(d.sessions);
+            })
+            .concat([1]),
+        );
+        var cards = (f.attention || []).slice(0, 4);
         setMain(
-          hero(
-            liveEyebrow('FLEET · LIVE', t.online + '/' + t.sensors + ' ONLINE'),
-            agents
-              ? plural(agents, 'AI agent', 'AI agents') + ' caught'
-              : plural(t.sessions, 'visitor', 'visitors') + ' trapped',
-            'Across ' +
-              plural(t.sensors, 'sensor', 'sensors') +
-              '. ' +
-              compact(t.tokens) +
-              ' attacker tokens burned.',
-            cells,
+          h(
+            'section',
+            { class: 'band' },
+            h(
+              'div',
+              { class: 'band-main' },
+              h(
+                'div',
+                { class: 'band-eyebrow' },
+                h('span', { text: 'FLEET STATUS · LIVE' }),
+                svg(
+                  'svg',
+                  {
+                    width: 18,
+                    height: 18,
+                    viewBox: '0 0 24 24',
+                    fill: 'none',
+                    stroke: 'currentColor',
+                    'stroke-width': 1.4,
+                    'aria-hidden': 'true',
+                  },
+                  svg('circle', { cx: 12, cy: 12, r: 7 }),
+                  svg('path', { d: 'M12 2v6M12 16v6M2 12h6M16 12h6' }),
+                ),
+              ),
+              h('h1', {
+                class: 'band-title',
+                text: t.online + ' of ' + plural(t.sensors, 'trap', 'traps') + ' live',
+              }),
+              h('p', {
+                class: 'band-lede',
+                text:
+                  plural(num(t.sessions30), 'session', 'sessions') +
+                  ' and ' +
+                  compact(t.tokens30) +
+                  ' attacker tokens in the last 30 days' +
+                  (regions.length ? ' across ' + listing(regions) : '') +
+                  '.',
+              }),
+              h(
+                'div',
+                { class: 'band-foot' },
+                h('a', { class: 'btn-big', href: '#/live' }, 'Open live feed', icon(ARROW)),
+                h(
+                  'span',
+                  { class: 'hubver' },
+                  h('span', { text: 'HUB V' + str(f.hub ? f.hub.version : '') }),
+                  h('span', { text: 'LOCAL · SQLITE' }),
+                ),
+              ),
+            ),
+            h(
+              'div',
+              { class: 'insts-wrap' },
+              f.sensors.length
+                ? h('div', { class: 'insts' }, f.sensors.map(instrument))
+                : h('p', { class: 'muted pad', text: 'No sensors yet: add one on the right.' }),
+            ),
           ),
           h(
             'div',
             { class: 'page' },
             h(
-              'div',
-              { class: 'page-main' },
+              'section',
+              { class: 'page-main eyes' },
+              h('h2', { class: 'big-title', text: 'Needs your eyes' }),
+              cards.length
+                ? h('div', { class: 'eye-grid' }, cards.map(attentionCard))
+                : h('p', {
+                    class: 'calm',
+                    text: 'Nothing needs you. Every sensor answers, disks are fine and no canary crossed sensors in the last day.',
+                  }),
               h(
-                'section',
-                null,
-                h(
-                  'div',
-                  { class: 'toolbar' },
-                  h('h2', { class: 'section-title', text: 'Sensors' }),
-                  h('span', { class: 'muted', text: 'Refreshes every 10 s' }),
-                ),
-                f.sensors.length
-                  ? h('div', { class: 'sensor-grid' }, f.sensors.map(sensorCard))
-                  : h(
-                      'div',
-                      { class: 'empty-box' },
-                      h('p', { text: 'No sensors yet. Add one from a terminal:' }),
-                      h('pre', {
-                        text: 'agent-trap hub add <name> http://localhost:9091 --token <hub token>',
-                      }),
-                    ),
+                'a',
+                { class: 'more', href: '#/live' },
+                'All events in the live feed',
+                icon(OUT, 14),
               ),
             ),
             h(
@@ -443,16 +788,72 @@
               { class: 'page-side' },
               h(
                 'section',
-                null,
+                { class: 'addtrap' },
                 h(
                   'div',
-                  { class: 'stat-head' },
-                  h('h2', { text: 'Latest' }),
-                  h('a', { href: '#/live', text: 'Live feed' }),
+                  { class: 'head' },
+                  h('h2', { class: 'big-title', text: 'Add a trap' }),
+                  h('a', {
+                    href: 'https://github.com/iam1980/agent-trap/blob/main/deploy/README.md#fleet-hub-optional',
+                    target: '_blank',
+                    rel: 'noopener noreferrer',
+                    text: 'VPS guide',
+                  }),
                 ),
-                events.length
-                  ? h('ol', { class: 'feed compact' }, events.reverse().map(eventItem))
-                  : h('p', { class: 'muted', text: 'Nothing yet.' }),
+                copyBox(addTrapCommands(nextPort(f.sensors))),
+                h('p', {
+                  class: 'foot',
+                  text: 'Every trap keeps working on its own, with its own dashboard. This hub runs on your machine as an optional add-on: it only reads from the traps over SSH, and closing it changes nothing on them.',
+                }),
+              ),
+              h(
+                'div',
+                { class: 'tiles' },
+                h(
+                  'a',
+                  { class: 'tile-link', href: '#/traffic' },
+                  icon(['M3 3v18h18', 'm7 15 4-4 3 3 5-6'], 26),
+                  h('span', { text: 'Traffic charts' }),
+                ),
+                h(
+                  'a',
+                  {
+                    class: 'tile-link',
+                    href: 'https://github.com/iam1980/agent-trap#readme',
+                    target: '_blank',
+                    rel: 'noopener noreferrer',
+                  },
+                  icon(['M4 5a2 2 0 0 1 2-2h12v16H6a2 2 0 0 0-2 2z', 'M4 21V5'], 26),
+                  h('span', { text: 'Documentation' }),
+                ),
+              ),
+              h(
+                'section',
+                { class: 'perday' },
+                h(
+                  'div',
+                  { class: 'head' },
+                  h('span', { class: 'h', text: 'Sessions per day' }),
+                  h('a', { href: '#/traffic', text: 'View' }),
+                ),
+                h('span', {
+                  class: 'muted small',
+                  text: 'Events can lag a few seconds behind the sensors',
+                }),
+                h(
+                  'span',
+                  { class: 'minibars' },
+                  f.daily.map(function (d, i) {
+                    var b = sized(
+                      h('i', { class: i === f.daily.length - 1 ? 'today' : null }),
+                      'height',
+                      d.sessions ? Math.max(4, (num(d.sessions) / max) * 100) : 2,
+                    );
+                    b.title =
+                      shortDay(d.day) + ': ' + plural(num(d.sessions), 'session', 'sessions');
+                    return b;
+                  }),
+                ),
               ),
             ),
           ),
@@ -461,198 +862,439 @@
       .catch(fail);
   }
 
-  // --- Live feed ------------------------------------------------------------------------
+  // --- Live feed ----------------------------------------------------------------------------
 
-  var EV = {
-    'session.new': 'New session',
-    request: 'Request',
-    reclassified: 'Reclassified',
-    'canary.reused': 'Canary reused',
-    'sensor.reset': 'Sensor reset',
+  var KIND_CAT = {
+    'ai-agent': 'AGENT',
+    scanner: 'SCANNER',
+    human: 'HUMAN',
+    crawler: 'CRAWLER',
+    unclassified: 'UNKNOWN',
   };
-  function eventText(e) {
+  function eventKind(e) {
+    if (e.type === 'canary.reused') return 'CANARY';
+    if (e.type === 'capture') return 'CAPTURE';
+    if (e.type === 'sensor.reset') return 'SYSTEM';
+    return KIND_CAT[catClass(e.category)];
+  }
+  function firstField(d) {
+    var f = d.fields && typeof d.fields === 'object' ? d.fields : {};
+    var k = Object.keys(f)[0];
+    return k ? [k, str(f[k])] : null;
+  }
+  function eventTitle(e) {
     var d = e.data || {};
     switch (e.type) {
       case 'request':
-        return str(d.method) + ' ' + str(d.path) + qs(d.query) + ' → ' + str(d.status);
+        return (
+          str(d.method) +
+          ' ' +
+          str(d.path) +
+          qs(d.query) +
+          (d.node ? ' · ' + pretty(d.node).toLowerCase() : '')
+        );
       case 'session.new':
-        return str(d.ip) + ' · ' + (str(d.userAgent).slice(0, 120) || '(no user agent)');
+        return 'New visitor from ' + str(d.ip) + (d.tool ? ' · ' + str(d.tool) : '');
       case 'reclassified':
-        return (CAT[d.from] || str(d.from)) + ' → ' + (CAT[d.to] || str(d.to));
+        return 'Reclassified: ' + (CAT[d.from] || str(d.from)) + ' → ' + (CAT[d.to] || str(d.to));
       case 'canary.reused':
         return (
-          plural(num(d.count), 'credential', 'credentials') +
+          pretty(d.kind || 'credential') +
           ' reused' +
-          (d.crossSensor ? ' (issued on another sensor)' : '')
+          (d.issuedOn && d.crossSensor ? ', issued on ' + str(d.issuedOn.sensor) : '')
         );
+      case 'capture': {
+        var f = firstField(d);
+        return f
+          ? f[0] + ': "' + f[1].slice(0, 60) + (f[1].length > 60 ? '…' : '') + '"'
+          : 'Form captured on ' + str(d.path);
+      }
       case 'sensor.reset':
         return 'Store was reset; re-reading from the start';
       default:
-        return '';
+        return str(e.type);
     }
   }
-  function eventItem(e, onpick) {
-    var type = Object.prototype.hasOwnProperty.call(EV, e.type) ? e.type : 'other';
-    var li = h(
-      'li',
-      {
-        class: 'ev ev-' + type.replace('.', '-') + (e.data && e.data.crossSensor ? ' cross' : ''),
-        tabindex: 0,
-        onclick: function () {
-          if (typeof onpick === 'function') onpick(e, li);
-          else if (e.session) location.hash = sessionHref(e.sensor, e.session);
-        },
-      },
-      h('span', { class: 'ev-time mono', title: time(e.ts), text: clock(e.ts) }),
-      h('span', { class: 'ev-sensor mono', text: str(e.sensor) }),
-      e.category
-        ? h('span', { class: 'cat ' + catClass(e.category), text: SHORT[catClass(e.category)] })
-        : h('span'),
-      h('span', { class: 'ev-type', text: EV[type] || str(e.type) }),
-      h('span', { class: 'ev-text', text: eventText(e) }),
-    );
-    li.addEventListener('keydown', function (ev) {
-      if (ev.key === 'Enter') li.click();
-    });
-    return li;
+  function eventHeadline(e) {
+    var d = e.data || {};
+    var c = catClass(e.category);
+    switch (e.type) {
+      case 'request':
+        return pretty(d.node);
+      case 'session.new':
+        return c === 'ai-agent'
+          ? 'New AI agent'
+          : c === 'unclassified'
+            ? 'New visitor'
+            : 'New ' + CAT[c].toLowerCase();
+      case 'reclassified':
+        return (
+          'Now ' +
+          (catClass(d.to) === 'ai-agent'
+            ? 'an AI agent'
+            : 'a ' + str(CAT[catClass(d.to)]).toLowerCase())
+        );
+      case 'canary.reused':
+        return 'Canary reused';
+      case 'capture':
+        return 'It told us';
+      case 'sensor.reset':
+        return 'Sensor reset';
+      default:
+        return str(e.type);
+    }
   }
 
   function liveView(gen) {
-    var list = h('ol', { class: 'feed' });
+    var filter = { sensor: pref('hub.live.sensor') || '', kind: 'ALL' };
+    var paused = false;
+    var events = [];
+    var pending = [];
+    var selected = null;
+    var list = h('ol', { class: 'stream-list' });
+    var dot = h('span', { class: 'stream-state' });
+    var pauseBtn = h('button', { type: 'button', class: 'ghost' });
+    var chipsEl = h('div', { class: 'stream-chips', role: 'group', 'aria-label': 'Event kind' });
     var inspector = h(
-      'div',
-      { class: 'inspector' },
+      'aside',
+      { class: 'inspector', 'aria-label': 'Event inspector' },
       h('p', { class: 'muted', text: 'Select an event to inspect it.' }),
     );
-    var count = h('span', { class: 'muted', text: '' });
-    var filter = { sensor: '', type: '' };
-    var seen = 0;
-    var events = [];
 
-    function pick(e, li) {
-      Array.prototype.forEach.call(list.querySelectorAll('.ev.picked'), function (x) {
-        x.classList.remove('picked');
-      });
-      li.classList.add('picked');
-      var d = e.data || {};
-      var rows = [
-        ['Time', time(e.ts)],
-        ['Sensor', e.sensor],
-        ['Event', EV[e.type] || e.type],
-        ['Session', e.session || '—'],
-      ];
-      Object.keys(d).forEach(function (k) {
-        var v = d[k];
-        if (v == null || v === '') return;
-        rows.push([k, typeof v === 'object' ? JSON.stringify(v) : v]);
-      });
-      inspector.replaceChildren(
-        h('h3', { text: EV[e.type] || str(e.type) }),
-        h(
-          'dl',
-          { class: 'spec' },
-          rows.map(function (r) {
-            return [h('dt', { text: str(r[0]) }), h('dd', { class: 'mono', text: str(r[1]) })];
-          }),
-        ),
-        e.session
-          ? h('a', {
-              class: 'button',
-              href: sessionHref(e.sensor, e.session),
-              text: 'Open session',
-            })
-          : null,
-      );
+    function setPaused(p) {
+      paused = p;
+      fill(dot, h('i'), p ? 'PAUSED' : 'STREAMING');
+      dot.className = 'stream-state' + (p ? ' paused' : '');
+      pauseBtn.textContent = p ? 'Resume' : 'Pause';
+      if (!p && pending.length) {
+        events = events.concat(pending).slice(-2000);
+        pending = [];
+        redraw();
+      }
     }
+    pauseBtn.addEventListener('click', function () {
+      setPaused(!paused);
+    });
+
     function shown(e) {
-      return (
-        (!filter.sensor || e.sensor === filter.sensor) && (!filter.type || e.type === filter.type)
-      );
+      if (filter.sensor && e.sensor !== filter.sensor) return false;
+      return filter.kind === 'ALL' || eventKind(e) === filter.kind;
     }
-    function redraw() {
-      list.replaceChildren.apply(
-        list,
-        events
-          .filter(shown)
-          .slice(-300)
-          .reverse()
-          .map(function (e) {
-            return eventItem(e, pick);
-          }),
-      );
-      count.textContent = plural(seen, 'event', 'events') + ' since opened';
-    }
-    function push(batch) {
-      events = events.concat(batch).slice(-2000);
-      redraw();
-    }
-    function select(name, options, onchange) {
-      var s = h(
-        'select',
-        { 'aria-label': name },
-        options.map(function (o) {
-          return h('option', { value: o[0], text: o[1] });
+    function drawChips() {
+      fill(
+        chipsEl,
+        ['ALL', 'AGENT', 'SCANNER', 'CANARY', 'CAPTURE'].map(function (k) {
+          return h('button', {
+            type: 'button',
+            class: 'chip' + (filter.kind === k ? ' on' : ''),
+            'aria-pressed': filter.kind === k ? 'true' : 'false',
+            text: k,
+            onclick: function () {
+              filter.kind = k;
+              drawChips();
+              redraw();
+            },
+          });
         }),
       );
-      s.addEventListener('change', function () {
-        onchange(s.value);
-        redraw();
+    }
+    function row(e) {
+      var kind = eventKind(e);
+      var b = h(
+        'button',
+        {
+          type: 'button',
+          class: 'ev' + (selected && selected.seq === e.seq ? ' picked' : ''),
+          onclick: function () {
+            pick(e);
+          },
+        },
+        h('span', { class: 'ev-time', title: time(e.ts), text: clock(e.ts) }),
+        h('span', { class: 'ev-sensor', text: str(e.sensor) }),
+        h(
+          'span',
+          { class: 'ev-body' },
+          h('span', { class: 'kind k-' + kind.toLowerCase(), text: kind }),
+          h('span', { class: 'ev-title', text: eventTitle(e) }),
+        ),
+      );
+      return h('li', null, b);
+    }
+    function redraw() {
+      var rows = events.filter(shown).slice(-300).reverse();
+      fill(
+        list,
+        rows.length ? rows.map(row) : [h('li', { class: 'empty', text: 'No events match.' })],
+      );
+      if (!selected && rows.length) pick(rows[0]);
+    }
+
+    function field(k, v) {
+      return h('div', { class: 'f' }, h('dt', { text: k }), h('dd', { text: str(v) || '—' }));
+    }
+    function pick(e) {
+      selected = e;
+      Array.prototype.forEach.call(list.querySelectorAll('.ev'), function (x) {
+        x.classList.remove('picked');
       });
-      return s;
+      var d = e.data || {};
+      var kind = eventKind(e);
+      var callout = h('div', { class: 'callout c-' + kind.toLowerCase() });
+      var fields = h('dl', { class: 'fields' });
+      var others = h('div', { class: 'others' });
+      var label =
+        e.type === 'capture'
+          ? 'CAPTURE'
+          : e.type === 'request' || e.type === 'canary.reused'
+            ? 'REQUEST'
+            : 'SESSION';
+      fill(
+        inspector,
+        h(
+          'div',
+          null,
+          h('div', { class: 'stamp', text: clock(e.ts) + ' · ' + str(e.sensor).toUpperCase() }),
+          h('h1', { class: 'insp-title', text: eventHeadline(e) }),
+        ),
+        callout,
+        h('div', null, sectionLabel(label), fields),
+        h('div', null, sectionLabel('ON OTHER SENSORS'), others),
+      );
+      redrawSelection();
+
+      var base = [];
+      if (e.type === 'capture') {
+        var f = d.fields && typeof d.fields === 'object' ? d.fields : {};
+        Object.keys(f)
+          .slice(0, 4)
+          .forEach(function (k) {
+            base.push(['FIELD · ' + k, str(f[k]).slice(0, 200)]);
+          });
+        base.push(['PATH', d.path], ['VIA', d.via], ['CLIENT', d.ip]);
+      } else if (e.type === 'request') {
+        base.push(
+          ['METHOD', d.method],
+          ['PATH', str(d.path) + qs(d.query)],
+          ['CLIENT', d.ip],
+          ['STATUS', d.status],
+          ['DECOY', pretty(d.node)],
+        );
+        if (Array.isArray(d.markers) && d.markers.length)
+          base.push(['MARKERS', d.markers.join(', ')]);
+      } else if (e.type === 'canary.reused') {
+        base.push(
+          ['TOKEN KIND', pretty(d.kind)],
+          ['ISSUED ON', d.issuedOn ? d.issuedOn.sensor : '—'],
+          ['ISSUED AT', d.issuedAt ? time(d.issuedAt) : '—'],
+          ['USED AT', time(e.ts)],
+        );
+      } else if (e.type === 'session.new') {
+        base.push(['CLIENT', d.ip], ['USER AGENT', d.userAgent], ['TOOL', d.tool]);
+      } else if (e.type === 'reclassified') {
+        base.push(['BEFORE', CAT[catClass(d.from)]], ['AFTER', CAT[catClass(d.to)]]);
+      }
+      fill(
+        fields,
+        base.map(function (x) {
+          return field(x[0], x[1]);
+        }),
+      );
+      fill(callout, h('b', { text: kind === 'SYSTEM' ? 'Sensor store reset' : 'Loading…' }));
+      if (!e.session) {
+        fill(
+          callout,
+          h('b', { text: 'Sensor store reset' }),
+          h('span', {
+            text: 'The hub re-reads this sensor from the start; nothing is lost on the hub.',
+          }),
+        );
+        fill(others, h('p', { class: 'muted', text: 'Not a visitor event.' }));
+        return;
+      }
+      api('api/sessions/' + encodeURIComponent(e.sensor) + '/' + encodeURIComponent(e.session))
+        .then(function (r) {
+          if (selected !== e) return;
+          var s = r.session;
+          var cls =
+            CAT[catClass(s.category)] +
+            (s.confidence && /^(high|medium|low)$/.test(s.confidence) ? ' · ' + s.confidence : '');
+          fields.appendChild(field('CLASS', cls));
+          if (s.tool) fields.appendChild(field('TOOL', s.tool));
+          var title, text;
+          if (e.type === 'canary.reused') {
+            var cross = d.issuedOn && d.issuedOn.sensor !== e.sensor;
+            title = cross ? 'Issued on another sensor' : 'Issued on this sensor';
+            text =
+              str(d.issuedOn ? d.issuedOn.sensor : 'A sensor') +
+              ' handed this ' +
+              str(d.kind || 'credential').replace(/_/g, ' ') +
+              ' to session ' +
+              str(d.issuedOn ? d.issuedOn.id : '?') +
+              (d.issuedAt
+                ? ' at ' +
+                  hm(d.issuedAt) +
+                  ' UTC. It came back ' +
+                  span(e.ts - d.issuedAt) +
+                  ' later.'
+                : '.');
+          } else if (e.type === 'capture') {
+            title = 'Free text captured';
+            var ff = firstField(d);
+            text = ff
+              ? '"' + ff[1].slice(0, 300) + '"'
+              : 'A form was submitted on ' + str(d.path) + '.';
+          } else {
+            title = cls;
+            text =
+              'Session ' +
+              str(s.id) +
+              ': ' +
+              plural(num(s.requestCount), 'request', 'requests') +
+              ', AI score ' +
+              num(s.score) +
+              ', ' +
+              compact(s.tokens) +
+              ' tokens served.' +
+              (s.userAgent ? ' ' + str(s.userAgent).slice(0, 140) : '');
+          }
+          fill(
+            callout,
+            h('b', { text: title }),
+            h('span', { text: text }),
+            r.actor
+              ? h('a', { href: actorHref(r.actor), text: 'Open actor ' + str(r.actor) })
+              : h('a', { href: sessionHref(e.sensor, e.session), text: 'Open session' }),
+          );
+          return (
+            s.ip ? api('api/sessions?ip=' + encodeURIComponent(s.ip)) : Promise.resolve([])
+          ).then(function (same) {
+            if (selected !== e) return;
+            var f = state.fleet ? state.fleet.sensors : [];
+            var rows = f
+              .filter(function (x) {
+                return x.name !== e.sensor;
+              })
+              .map(function (x) {
+                var linked = r.linked.filter(function (l) {
+                  return l.sensor === x.name;
+                });
+                var ip = same.filter(function (l) {
+                  return l.sensor === x.name;
+                });
+                var v;
+                if (linked.length)
+                  v =
+                    'same actor · ' +
+                    plural(
+                      linked.reduce(function (a, l) {
+                        return a + num(l.requestCount);
+                      }, 0),
+                      'request',
+                      'requests',
+                    );
+                else if (ip.length)
+                  v =
+                    'same address · ' +
+                    plural(
+                      ip.reduce(function (a, l) {
+                        return a + num(l.requestCount);
+                      }, 0),
+                      'request',
+                      'requests',
+                    ) +
+                    ', last ' +
+                    ago(ip[0].lastSeenAt);
+                else
+                  v =
+                    x.status !== 'online'
+                      ? 'not seen (sensor silent, will sync when back)'
+                      : 'not seen';
+                return h(
+                  'div',
+                  { class: 'other' + (linked.length || ip.length ? ' hit' : '') },
+                  h('b', { text: x.name }),
+                  h('span', { text: v }),
+                );
+              });
+            fill(
+              others,
+              rows.length ? rows : [h('p', { class: 'muted', text: 'No other sensors.' })],
+            );
+          });
+        })
+        .catch(function () {
+          fill(
+            callout,
+            h('b', { text: 'Session not stored' }),
+            h('span', {
+              text: 'The hub has no record of this session (pruned or not synced yet).',
+            }),
+          );
+        });
+    }
+    function redrawSelection() {
+      Array.prototype.forEach.call(list.querySelectorAll('li'), function (li, i) {
+        var rows = events.filter(shown).slice(-300).reverse();
+        var b = li.querySelector('.ev');
+        if (b && rows[i] && selected && rows[i].seq === selected.seq) b.classList.add('picked');
+      });
     }
 
     loadFleet()
       .then(function (f) {
         if (gen !== state.gen) return;
+        var sel = h(
+          'select',
+          { 'aria-label': 'Sensor' },
+          [['', 'All sensors']]
+            .concat(
+              f.sensors.map(function (s) {
+                return [s.name, s.name];
+              }),
+            )
+            .map(function (o) {
+              var opt = h('option', { value: o[0], text: o[1] });
+              if (o[0] === filter.sensor) opt.selected = true;
+              return opt;
+            }),
+        );
+        sel.addEventListener('change', function () {
+          filter.sensor = sel.value;
+          pref('hub.live.sensor', sel.value);
+          selected = null;
+          redraw();
+        });
+        setPaused(false);
+        drawChips();
         setMain(
-          hero(
-            liveEyebrow('LIVE FEED', f.totals.online + '/' + f.totals.sensors + ' ONLINE'),
-            'Live feed',
-            'Every request, new session and canary reuse across the fleet, as it happens.',
-          ),
           h(
             'div',
-            { class: 'page' },
+            { class: 'live' },
             h(
-              'div',
-              { class: 'page-main' },
+              'section',
+              { class: 'stream', 'aria-label': 'Event stream' },
               h(
                 'div',
-                { class: 'toolbar' },
-                select(
-                  'Sensor',
-                  [['', 'All sensors']].concat(
-                    f.sensors.map(function (s) {
-                      return [s.name, s.name];
-                    }),
-                  ),
-                  function (v) {
-                    filter.sensor = v;
-                  },
-                ),
-                select(
-                  'Event type',
-                  [['', 'All events']].concat(
-                    Object.keys(EV).map(function (k) {
-                      return [k, EV[k]];
-                    }),
-                  ),
-                  function (v) {
-                    filter.type = v;
-                  },
-                ),
-                count,
+                { class: 'stream-head' },
+                icon(['M3 12h4l3-7 4 14 3-7h4']),
+                h('span', { class: 'stream-title', text: 'Live feed' }),
+                dot,
+                h('span', { class: 'grow' }),
+                pauseBtn,
+                h('label', { class: 'filter' }, icon(['M3 5h18l-7 8v6l-4 2v-8z'], 16), sel),
               ),
+              chipsEl,
               list,
             ),
-            h('aside', { class: 'page-side' }, h('section', null, inspector)),
+            inspector,
           ),
         );
-        return api('api/events?limit=200');
+        return api('api/events?limit=300');
       })
       .then(function (r) {
         if (!r || gen !== state.gen) return;
-        push(r.events);
+        events = r.events;
+        redraw();
         var after = r.lastSeq;
         (function poll() {
           if (gen !== state.gen) return;
@@ -661,8 +1303,11 @@
               if (gen !== state.gen) return;
               after = n.lastSeq;
               if (n.events.length) {
-                seen += n.events.length;
-                push(n.events);
+                if (paused) pending = pending.concat(n.events).slice(-2000);
+                else {
+                  events = events.concat(n.events).slice(-2000);
+                  redraw();
+                }
               }
               poll();
             })
@@ -674,202 +1319,251 @@
       .catch(fail);
   }
 
-  // --- Traffic --------------------------------------------------------------------------
+  // --- Traffic ------------------------------------------------------------------------------
 
-  function timeline(days) {
-    var W = 700,
-      H = 180,
-      pad = 22,
-      n = days.length,
-      bw = (W - pad) / Math.max(1, n);
-    var max = 1;
-    days.forEach(function (d) {
-      var t = ORDER.reduce(function (a, c) {
-        return a + num(d.byCategory[c]);
-      }, 0);
-      if (t > max) max = t;
-    });
-    var root = svg('svg', {
-      viewBox: '0 0 ' + W + ' ' + (H + 22),
-      class: 'timeline',
-      role: 'img',
-      'aria-label': 'New sessions per day by category',
-    });
-    root.appendChild(svg('line', { x1: pad, y1: H, x2: W, y2: H, class: 'axis' }));
-    var maxLabel = svg('text', { x: 0, y: 10, class: 'axis-label' });
-    maxLabel.textContent = String(max);
-    root.appendChild(maxLabel);
-    days.forEach(function (d, i) {
-      var y = H;
-      ORDER.forEach(function (c) {
-        var v = num(d.byCategory[c]);
-        if (!v) return;
-        var bh = (v / max) * (H - 8);
-        y -= bh;
-        var r = svg('rect', {
-          x: pad + i * bw + 1,
-          y: y,
-          width: Math.max(1, bw - 2),
-          height: bh,
-          class: 'bar ' + c,
-        });
-        var tip = svg('title', {});
-        tip.textContent = str(d.day) + ': ' + v + ' ' + CAT[c];
-        r.appendChild(tip);
-        root.appendChild(r);
-      });
-      if (i % Math.ceil(n / 10) === 0) {
-        var t = svg('text', {
-          x: pad + i * bw + bw / 2,
-          y: H + 15,
-          class: 'axis-label',
-          'text-anchor': 'middle',
-        });
-        t.textContent = str(d.day).slice(5);
-        root.appendChild(t);
-      }
-    });
-    return root;
-  }
-  function legend() {
+  function axis(max) {
     return h(
       'div',
-      { class: 'legend' },
-      ORDER.slice(0, 4).map(function (c) {
-        return h('span', null, h('i', { class: 'swatch ' + c }), CAT[c]);
-      }),
+      { class: 'yaxis' },
+      h('span', { text: compact(max) }),
+      h('span', { text: compact(Math.round(max / 2)) }),
+      h('span', { text: '0' }),
+    );
+  }
+  function xaxis(days) {
+    var n = days.length;
+    var step = Math.max(1, Math.ceil(n / 8));
+    var labels = [];
+    for (var i = n - 1; i >= 0; i -= step)
+      labels.unshift(
+        sized(h('span', { text: shortDay(days[i].day) }), 'left', ((i + 0.5) / n) * 100),
+      );
+    return h('div', { class: 'xaxis' }, labels);
+  }
+  function niceMax(v) {
+    if (v <= 4) return 4;
+    var p = Math.pow(10, Math.floor(Math.log10(v)));
+    var m = [1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10].find(function (x) {
+      return x * p >= v;
+    });
+    return m * p;
+  }
+  function chart(days, H, bar) {
+    return h(
+      'div',
+      { class: 'chart' },
+      axis(H),
+      h('div', { class: 'plot' }, days.map(bar)),
+      h('span'),
+      xaxis(days),
     );
   }
 
-  function trafficView(gen, sensor) {
+  function trafficView(gen, sensor, range) {
+    var daysN = /^(7|30|90)$/.test(range) ? Number(range) : 30;
     Promise.all([
       loadFleet(),
-      api('api/traffic?days=30' + (sensor ? '&sensor=' + encodeURIComponent(sensor) : '')),
+      api('api/traffic?days=' + daysN + (sensor ? '&sensor=' + encodeURIComponent(sensor) : '')),
     ])
       .then(function (r) {
         if (gen !== state.gen) return;
         var f = r[0],
-          days = r[1].days;
-        var totals = {},
-          bySensor = {},
-          tokens = 0;
+          days = r[1].days,
+          nodes = r[1].nodes || [];
+        var totalSessions = 0,
+          totalTokens = 0,
+          maxS = 0,
+          maxT = 0,
+          peak = null;
         days.forEach(function (d) {
-          ORDER.forEach(function (c) {
-            totals[c] = (totals[c] || 0) + num(d.byCategory[c]);
-          });
-          Object.keys(d.bySensor).forEach(function (s) {
-            bySensor[s] = (bySensor[s] || 0) + num(d.bySensor[s]);
-          });
-          tokens += num(d.tokens);
+          var t = ORDER.reduce(function (a, c) {
+            return a + num(d.byCategory[c]);
+          }, 0);
+          totalSessions += t;
+          totalTokens += num(d.tokens);
+          maxS = Math.max(maxS, t);
+          maxT = Math.max(maxT, num(d.tokens));
+          if (!peak || num(d.tokens) > num(peak.tokens)) peak = d;
         });
-        var all = ORDER.reduce(function (a, c) {
-          return a + totals[c];
-        }, 0);
-        var tabs = h(
-          'div',
-          { class: 'tabs', role: 'tablist' },
+        var HS = niceMax(maxS),
+          HT = niceMax(maxT);
+        var go = function (s, rg) {
+          location.hash =
+            '#/traffic' +
+            (s ? '/' + encodeURIComponent(s) : '/') +
+            (rg && rg !== 30 ? '/' + rg : '');
+        };
+        var sel = h(
+          'select',
+          { 'aria-label': 'Sensor' },
           [['', 'All sensors']]
             .concat(
               f.sensors.map(function (s) {
                 return [s.name, s.name];
               }),
             )
-            .map(function (t) {
-              return h('a', {
-                class: 'tab' + ((sensor || '') === t[0] ? ' active' : ''),
-                href: '#/traffic' + (t[0] ? '/' + encodeURIComponent(t[0]) : ''),
-                text: t[1],
-              });
+            .map(function (o) {
+              var opt = h('option', { value: o[0], text: o[1] });
+              if (o[0] === (sensor || '')) opt.selected = true;
+              return opt;
             }),
         );
-        var cells = ORDER.map(function (c, i) {
-          return h(
-            'div',
-            { class: 'cell tile ' + c },
-            h(
-              'span',
-              { class: 'cell-top' },
-              h('span', { text: 'CATEGORY 0' + (i + 1) }),
-              h('span', { text: '30 D' }),
-            ),
-            h('span', { class: 'cell-name', text: SHORT[c] }),
-            h('span', { class: 'cell-n tile-n', text: totals[c] }),
-            spark(
-              days.map(function (d) {
-                return num(d.byCategory[c]);
-              }),
-            ),
+        sel.addEventListener('change', function () {
+          go(sel.value, daysN);
+        });
+        var rangeSel = h(
+          'select',
+          { 'aria-label': 'Range' },
+          [7, 30, 90].map(function (n) {
+            var opt = h('option', { value: n, text: 'Last ' + n + ' days' });
+            if (n === daysN) opt.selected = true;
+            return opt;
+          }),
+        );
+        rangeSel.addEventListener('change', function () {
+          go(sensor, Number(rangeSel.value));
+        });
+        var csv = h(
+          'button',
+          {
+            type: 'button',
+            class: 'icon-btn',
+            'aria-label': 'Download CSV',
+            title: 'Download CSV',
+          },
+          icon(['M12 4v11', 'M7 10l5 5 5-5', 'M4 20h16'], 20),
+        );
+        csv.addEventListener('click', function () {
+          var lines = [['day'].concat(ORDER, ['tokens']).join(',')].concat(
+            days.map(function (d) {
+              return [d.day]
+                .concat(
+                  ORDER.map(function (c) {
+                    return num(d.byCategory[c]);
+                  }),
+                  [num(d.tokens)],
+                )
+                .join(',');
+            }),
+          );
+          download(
+            'agent-trap-traffic' + (sensor ? '-' + sensor.replace(/[^\w.-]/g, '') : '') + '.csv',
+            'text/csv',
+            lines.join('\n') + '\n',
           );
         });
-        var max = Math.max.apply(
-          null,
-          Object.keys(bySensor)
-            .map(function (k) {
-              return bySensor[k];
-            })
-            .concat([1]),
-        );
+        var nodeTotal = nodes.reduce(function (a, n) {
+          return a + n.requests;
+        }, 0);
+        var nodeMax = nodes.length ? nodes[0].requests : 1;
         setMain(
-          hero(
-            liveEyebrow('TRAFFIC · 30 DAYS', sensor ? str(sensor).toUpperCase() : 'ALL SENSORS'),
-            'Traffic',
-            plural(all, 'new session', 'new sessions') +
-              ' in 30 days. ' +
-              compact(tokens) +
-              ' tokens burned.',
-            cells,
-          ),
           h(
             'div',
-            { class: 'page' },
+            { class: 'traffic' },
+            pageHead('Traffic', 'Events can lag a few seconds behind the sensors', [
+              h('label', { class: 'plain-select' }, sel),
+              h('label', { class: 'plain-select' }, rangeSel),
+              h('span', { class: 'plain-label', title: 'One bar per day', text: 'Daily' }),
+              csv,
+            ]),
             h(
-              'div',
-              { class: 'page-main' },
-              tabs,
+              'section',
+              { class: 'tsec' },
               h(
-                'section',
-                null,
-                h(
-                  'div',
-                  { class: 'stat-head' },
-                  h('h2', { text: 'New sessions per day' }),
-                  h('span', { class: 'big', text: all.toLocaleString() }),
-                ),
-                legend(),
-                timeline(days),
+                'div',
+                { class: 'tsec-head' },
+                h('h2', { text: 'Sessions' }),
+                h('span', { class: 'big', text: totalSessions.toLocaleString() }),
               ),
+              h(
+                'div',
+                { class: 'legend' },
+                ORDER.slice(0, 4).map(function (c) {
+                  return h('span', null, h('i', { class: 'swatch ' + c }), CAT[c].toUpperCase());
+                }),
+              ),
+              chart(days, HS, function (d) {
+                var col = h('span', { class: 'col', title: shortDay(d.day) });
+                ORDER.slice(0, 4).forEach(function (c) {
+                  var v = num(d.byCategory[c]);
+                  if (v) {
+                    var seg = sized(h('i', { class: 'seg ' + c }), 'height', (v / HS) * 100);
+                    seg.title = shortDay(d.day) + ': ' + v + ' ' + CAT[c];
+                    col.appendChild(seg);
+                  }
+                });
+                var u = num(d.byCategory.unclassified);
+                if (u) {
+                  var useg = sized(h('i', { class: 'seg unclassified' }), 'height', (u / HS) * 100);
+                  useg.title = shortDay(d.day) + ': ' + u + ' unclassified';
+                  col.appendChild(useg);
+                }
+                return col;
+              }),
             ),
             h(
-              'aside',
-              { class: 'page-side' },
+              'section',
+              { class: 'tsec' },
               h(
-                'section',
-                null,
-                h('div', { class: 'stat-head' }, h('h2', { text: 'By sensor' })),
-                h(
-                  'dl',
-                  { class: 'spec bars' },
-                  Object.keys(bySensor)
-                    .sort(function (a, b) {
-                      return bySensor[b] - bySensor[a];
-                    })
-                    .map(function (k) {
-                      return [
-                        h('dt', { text: k }),
-                        h(
-                          'dd',
-                          null,
-                          h(
-                            'span',
-                            { class: 'meter' },
-                            sized(h('i'), 'width', (bySensor[k] / max) * 100),
-                          ),
-                          h('span', { text: bySensor[k] }),
-                        ),
-                      ];
-                    }),
-                ),
+                'div',
+                { class: 'tsec-head' },
+                h('h2', { text: 'Tokens burned' }),
+                h('span', { class: 'big', text: compact(totalTokens) }),
               ),
+              chart(days, HT, function (d) {
+                var b = sized(
+                  h('i', { class: 'tbar' + (peak && d === peak && num(d.tokens) ? ' peak' : '') }),
+                  'height',
+                  (num(d.tokens) / HT) * 100,
+                );
+                b.title = shortDay(d.day) + ': ' + compact(d.tokens) + ' tokens';
+                return h('span', { class: 'col' }, b);
+              }),
+              h('p', {
+                class: 'muted small',
+                text:
+                  'Each session’s tokens count on the day it was last active.' +
+                  (peak && num(peak.tokens)
+                    ? ' Biggest day: ' +
+                      shortDay(peak.day) +
+                      ', ' +
+                      compact(peak.tokens) +
+                      ' tokens.'
+                    : ''),
+              }),
+            ),
+            h(
+              'section',
+              { class: 'tsec decoys' },
+              h(
+                'div',
+                { class: 'tsec-head ruled' },
+                h('h2', { text: 'Where the requests went' }),
+                h('span', { class: 'mono-label', text: 'DECOY · SHARE OF REQUESTS' }),
+              ),
+              nodes.length
+                ? nodes.map(function (n) {
+                    return h(
+                      'div',
+                      { class: 'decoy' },
+                      h(
+                        'span',
+                        null,
+                        pretty(n.node),
+                        h('span', { class: 'note', text: str(n.node) }),
+                      ),
+                      hbar((n.requests / nodeMax) * 100),
+                      h('span', {
+                        class: 'v',
+                        text:
+                          compact(n.requests) +
+                          ' · ' +
+                          Math.round((n.requests / Math.max(1, nodeTotal)) * 100) +
+                          '%',
+                      }),
+                    );
+                  })
+                : h('p', { class: 'muted', text: 'No requests in this range.' }),
             ),
           ),
         );
@@ -877,32 +1571,34 @@
       .catch(fail);
   }
 
-  // --- Sessions -------------------------------------------------------------------------
+  // --- Sessions -----------------------------------------------------------------------------
 
-  function sessionRows(rows) {
+  function sessionRows(rows, withSensor) {
     return rows.map(function (x) {
       return linkRow(sessionHref(x.sensor, x.id), [
-        h('td', { title: time(x.lastSeenAt), text: ago(x.lastSeenAt) }),
-        h('td', { class: 'mono', text: str(x.sensor) }),
+        h('td', { class: 'nowrap', title: time(x.lastSeenAt), text: ago(x.lastSeenAt) }),
+        withSensor ? h('td', { class: 'mono nowrap', text: str(x.sensor) }) : null,
         h('td', null, catBadge(x.category, x.confidence, x.tool)),
         h('td', null, badge(x.label, x.score)),
-        h('td', { class: 'mono', text: str(x.ip) }),
+        h('td', { class: 'mono nowrap', text: str(x.ip) }),
         h('td', { class: 'num', text: num(x.requestCount) }),
         h('td', { class: 'num', text: x.tokens ? compact(x.tokens) : '' }),
-        h('td', { class: 'ua', title: str(x.userAgent), text: str(x.userAgent) || '(none)' }),
+        h('td', { class: 'ua wrap', text: str(x.userAgent) || '(none)' }),
       ]);
     });
   }
-  var SESSION_COLS = [
-    ['Last seen'],
-    ['Sensor'],
-    ['Who'],
-    ['AI score'],
-    ['Client'],
-    ['Requests', 'num'],
-    ['Tokens', 'num'],
-    ['User-Agent'],
-  ];
+  function sessionCols(withSensor) {
+    return [
+      ['Last seen'],
+      withSensor ? ['Sensor'] : null,
+      ['Who'],
+      ['AI score'],
+      ['Client'],
+      ['Requests', 'num'],
+      ['Tokens', 'num'],
+      ['User-Agent'],
+    ].filter(Boolean);
+  }
 
   function sessionsView(gen, filter) {
     var isSensor = filter && filter.sensor;
@@ -916,37 +1612,54 @@
         if (gen !== state.gen) return;
         var f = r[0],
           rows = r[1];
-        var s = isSensor
-          ? f.sensors.filter(function (x) {
-              return x.name === filter.sensor;
-            })[0]
-          : null;
+        var idx = -1;
+        var s = null;
+        f.sensors.forEach(function (x, i) {
+          if (isSensor && x.name === filter.sensor) {
+            s = x;
+            idx = i;
+          }
+        });
         var title = isSensor
           ? str(filter.sensor)
           : filter && filter.category
             ? CAT[catClass(filter.category)] + 's'
             : 'All sessions';
         setMain(
-          hero(
-            h('a', { class: 'back', href: '#/', text: '← Fleet' }),
-            title,
-            isSensor && s
-              ? str(s.url) + (s.region ? ' · ' + s.region : '')
-              : plural(rows.length, 'session', 'sessions') + ' (newest first).',
-          ),
           h(
             'div',
             { class: 'page' },
             h(
               'div',
               { class: 'page-main' },
-              table(SESSION_COLS, sessionRows(rows), 'No sessions yet.'),
+              pageHead(
+                title,
+                isSensor && s
+                  ? str(s.url) +
+                      (s.region ? ' · ' + s.region : '') +
+                      ' · ' +
+                      plural(rows.length, 'session', 'sessions') +
+                      ' (newest first)'
+                  : plural(rows.length, 'session', 'sessions') + ' (newest first)',
+                h('a', { href: '#/', text: '← Fleet' }),
+              ),
+              table(sessionCols(!isSensor), sessionRows(rows, !isSensor), 'No sessions yet.'),
             ),
-            s ? h('aside', { class: 'page-side' }, h('section', null, sensorCard(s))) : null,
+            s ? h('aside', { class: 'page-side single' }, instrument(s, idx)) : null,
           ),
         );
       })
       .catch(fail);
+  }
+
+  function factCell(k, v, sub) {
+    return h(
+      'div',
+      { class: 'cell fact' },
+      h('span', { class: 'cell-top', text: k }),
+      h('span', { class: 'fact-v', title: str(v), text: str(v) }),
+      sub ? h('span', { class: 'fact-sub', text: sub }) : null,
+    );
   }
 
   function detailView(gen, sensor, id) {
@@ -956,31 +1669,38 @@
         var s = d.session,
           x = s.extra || {};
         var reasons = (x.score && Array.isArray(x.score.reasons) && x.score.reasons) || [];
-        var facts = [
-          ['Sensor', s.sensor],
-          ['Category', CAT[catClass(s.category)]],
-          ['AI score', s.score],
-          ['Requests', s.requestCount],
-          ['Tokens', compact(s.tokens)],
-          ['First seen', time(s.createdAt)],
-        ];
         setMain(
-          hero(
-            h('a', {
-              class: 'back',
-              href: '#/sensor/' + encodeURIComponent(s.sensor),
-              text: '← ' + str(s.sensor),
-            }),
-            str(s.ip) || str(s.id),
-            str(s.userAgent) || '(no user agent)',
-            facts.map(function (f) {
-              return h(
+          h(
+            'section',
+            { class: 'hero' },
+            h(
+              'div',
+              { class: 'hero-main' },
+              h(
                 'div',
-                { class: 'cell' },
-                h('span', { class: 'cell-top', text: str(f[0]).toUpperCase() }),
-                h('span', { class: 'cell-n', text: str(f[1]) }),
-              );
-            }),
+                { class: 'eyebrow' },
+                h('a', { class: 'back', href: sensorHref(s.sensor), text: '← ' + str(s.sensor) }),
+                d.actor
+                  ? h('a', { href: actorHref(d.actor), text: 'Actor ' + str(d.actor) })
+                  : null,
+              ),
+              h('h1', { class: 'display ip', text: str(s.ip) || str(s.id) }),
+              h('p', { class: 'lede', text: str(s.userAgent) || '(no user agent)' }),
+            ),
+            h(
+              'div',
+              { class: 'hero-cells' },
+              factCell('SENSOR', s.sensor),
+              factCell('CATEGORY', CAT[catClass(s.category)]),
+              factCell('AI SCORE', num(s.score)),
+              factCell('REQUESTS', num(s.requestCount)),
+              factCell('TOKENS', compact(s.tokens)),
+              factCell(
+                'FIRST SEEN',
+                shortDay(time(s.createdAt)),
+                time(s.createdAt).slice(0, 4) + ' · ' + time(s.createdAt).slice(11) + ' UTC',
+              ),
+            ),
           ),
           h(
             'div',
@@ -1000,7 +1720,7 @@
                         plural(d.linked.length, 'other session', 'other sessions') +
                         '.',
                     }),
-                    table(SESSION_COLS, sessionRows(d.linked), ''),
+                    table(sessionCols(true), sessionRows(d.linked, true), ''),
                   )
                 : null,
               h(
@@ -1013,20 +1733,16 @@
                   h('span', { class: 'muted', text: 'newest first, up to 500' }),
                 ),
                 table(
-                  [['Time'], ['Method'], ['Path'], ['Status', 'num'], ['Node'], ['Markers']],
+                  [['Time'], ['Method'], ['Path'], ['Status', 'num'], ['Decoy'], ['Markers']],
                   d.requests.map(function (q) {
                     return h(
                       'tr',
                       null,
-                      h('td', { class: 'mono', text: time(q.ts) }),
+                      h('td', { class: 'mono nowrap', text: time(q.ts) }),
                       h('td', { class: 'mono', text: str(q.method) }),
-                      h('td', {
-                        class: 'mono path',
-                        title: str(q.path) + qs(q.query),
-                        text: str(q.path) + qs(q.query),
-                      }),
+                      h('td', { class: 'mono path', text: str(q.path) + qs(q.query) }),
                       h('td', { class: 'num', text: str(q.status) }),
-                      h('td', { class: 'mono', text: str(q.node) }),
+                      h('td', { class: 'mono nowrap', text: str(q.node) }),
                       h('td', {
                         class: 'mono',
                         text: Array.isArray(q.markers) ? q.markers.join(' ') : '',
@@ -1079,15 +1795,11 @@
                 d.canaries.length
                   ? h(
                       'dl',
-                      { class: 'spec' },
+                      { class: 'spec canaries' },
                       d.canaries.slice(0, 50).map(function (c) {
                         return [
                           h('dt', { text: str(c.kind) }),
-                          h('dd', {
-                            class: 'mono',
-                            title: str(c.path),
-                            text: str(c.token).slice(0, 40),
-                          }),
+                          h('dd', { class: 'mono', title: str(c.path), text: str(c.token) }),
                         ];
                       }),
                     )
@@ -1117,7 +1829,7 @@
       .catch(fail);
   }
 
-  // --- Actors ---------------------------------------------------------------------------
+  // --- Actors -------------------------------------------------------------------------------
 
   function actorsView(gen) {
     api('api/actors')
@@ -1127,132 +1839,486 @@
           return a.crossSensor;
         }).length;
         setMain(
-          hero(
-            liveEyebrow('ACTORS', 'CANARY-LINKED'),
-            plural(list.length, 'actor', 'actors'),
-            'Sessions tied together because one presented fake credentials handed to another. ' +
-              cross +
-              ' crossed sensors.',
-          ),
           h(
             'div',
-            { class: 'page' },
-            h(
-              'div',
-              { class: 'page-main' },
-              table(
-                [
-                  ['Actor'],
-                  ['Last seen'],
-                  ['Sensors'],
-                  ['Sessions', 'num'],
-                  ['Links', 'num'],
-                  ['Tokens', 'num'],
-                ],
-                list.map(function (a) {
-                  return linkRow('#/actors/' + encodeURIComponent(a.id), [
-                    h('td', { class: 'mono', text: str(a.id) }),
-                    h('td', { title: time(a.lastSeen), text: ago(a.lastSeen) }),
-                    h(
-                      'td',
-                      null,
-                      a.crossSensor
-                        ? h('span', { class: 'pill cross', text: 'CROSS-SENSOR' })
-                        : null,
-                      ' ' + a.sensors.join(', '),
-                    ),
-                    h('td', { class: 'num', text: a.members.length }),
-                    h('td', { class: 'num', text: a.links.length }),
-                    h('td', { class: 'num', text: compact(a.tokens) }),
-                  ]);
-                }),
-                'No linked sessions yet. Actors appear when a canary issued to one session is used by another.',
-              ),
+            { class: 'page-main' },
+            pageHead(
+              'Actors',
+              plural(list.length, 'actor', 'actors') +
+                ', ' +
+                cross +
+                ' across sensors. Sessions are tied together when one presents fake credentials handed to another.',
+            ),
+            table(
+              [
+                ['Actor'],
+                ['Last seen'],
+                ['Sensors'],
+                ['Sessions', 'num'],
+                ['Links', 'num'],
+                ['Tokens', 'num'],
+              ],
+              list.map(function (a) {
+                return linkRow(actorHref(a.id), [
+                  h('td', { class: 'mono nowrap', text: str(a.id) }),
+                  h('td', { class: 'nowrap', title: time(a.lastSeen), text: ago(a.lastSeen) }),
+                  h(
+                    'td',
+                    null,
+                    a.crossSensor ? h('span', { class: 'pill cross', text: 'CROSS-SENSOR' }) : null,
+                    ' ' + a.sensors.join(', '),
+                  ),
+                  h('td', { class: 'num', text: a.members.length }),
+                  h('td', { class: 'num', text: a.links.length }),
+                  h('td', { class: 'num', text: compact(a.tokens) }),
+                ]);
+              }),
+              'No linked sessions yet. Actors appear when a canary issued to one session is used by another.',
             ),
           ),
         );
       })
       .catch(fail);
+  }
+
+  function median(xs) {
+    if (!xs.length) return 0;
+    var s = xs.slice().sort(function (a, b) {
+      return a - b;
+    });
+    return s[Math.floor(s.length / 2)];
   }
 
   function actorView(gen, id) {
-    api('api/actors')
-      .then(function (list) {
+    Promise.all([loadFleet(), api('api/actors/' + encodeURIComponent(id))])
+      .then(function (r) {
         if (gen !== state.gen) return;
-        var a = list.filter(function (x) {
-          return x.id === id;
-        })[0];
-        if (!a) return setMain(h('p', { class: 'error', text: 'Actor not found.' }));
-        var cells = [
-          ['Sessions', a.members.length],
-          ['Sensors', a.sensors.length],
-          ['Tokens', compact(a.tokens)],
-          ['First seen', time(a.firstSeen).slice(0, 10)],
-        ].map(function (f) {
-          return h(
-            'div',
-            { class: 'cell' },
-            h('span', { class: 'cell-top', text: str(f[0]).toUpperCase() }),
-            h('span', { class: 'cell-n', text: str(f[1]) }),
-          );
+        var f = r[0],
+          a = r[1];
+        var members = a.members;
+        // Strongest evidence: the member with the highest score.
+        var best =
+          members.slice().sort(function (x, y) {
+            return num(y.score) - num(x.score);
+          })[0] || {};
+        var cat = catClass(best.category);
+        var reqs = [];
+        members.forEach(function (m) {
+          (m.requests || []).forEach(function (q) {
+            reqs.push({ q: q, m: m });
+          });
         });
+        reqs.sort(function (x, y) {
+          return num(x.q.ts) - num(y.q.ts);
+        });
+        var t0 = reqs.length ? num(reqs[0].q.ts) : num(a.firstSeen);
+        var t1 = reqs.length ? num(reqs[reqs.length - 1].q.ts) : num(a.lastSeen);
+        // Canary moments on the timeline.
+        var issued = [],
+          reused = [];
+        a.links.forEach(function (l) {
+          issued.push({ sensor: l.issuedOn.sensor, ts: num(l.issuedAt), kind: l.kind });
+          var user = members.filter(function (m) {
+            return m.sensor === l.seenOn.sensor && m.id === l.seenOn.id;
+          })[0];
+          var hit = user
+            ? (user.requests || []).filter(function (q) {
+                return Array.isArray(q.markers) && q.markers.indexOf(l.kind) >= 0;
+              })[0]
+            : null;
+          reused.push({
+            sensor: l.seenOn.sensor,
+            ts: hit ? num(hit.ts) : num(user && user.createdAt),
+            kind: l.kind,
+            path: hit ? hit.path : null,
+          });
+        });
+        issued.concat(reused).forEach(function (m) {
+          if (m.ts) {
+            t0 = Math.min(t0, m.ts);
+            t1 = Math.max(t1, m.ts);
+          }
+        });
+        var range = Math.max(60000, t1 - t0);
+        var pos = function (ts) {
+          return ((num(ts) - t0) / range) * 100;
+        };
+        var sensorsAll = f.sensors.map(function (s) {
+          return s.name;
+        });
+        a.sensors.forEach(function (s) {
+          if (sensorsAll.indexOf(s) < 0) sensorsAll.push(s);
+        });
+        var timelineRows = sensorsAll.map(function (name) {
+          var mine = reqs.filter(function (x) {
+            return x.m.sensor === name;
+          });
+          if (
+            !mine.length &&
+            !issued.concat(reused).some(function (m) {
+              return m.sensor === name;
+            })
+          )
+            return [
+              h('span', { class: 'tl-name muted', text: name.toUpperCase() }),
+              h('span', { class: 'tl-track none', text: 'NOT SEEN' }),
+            ];
+          var track = h('span', { class: 'tl-track' });
+          if (mine.length) {
+            var from = num(mine[0].q.ts),
+              to = num(mine[mine.length - 1].q.ts);
+            var bar = sized(h('span', { class: 'tl-bar' }), 'left', pos(from));
+            sized(bar, 'width', Math.max(0.8, pos(to) - pos(from)));
+            bar.title = mine.length + ' requests, ' + hm(from) + '–' + hm(to) + ' UTC';
+            track.appendChild(bar);
+          }
+          issued
+            .filter(function (m) {
+              return m.sensor === name && m.ts;
+            })
+            .forEach(function (m) {
+              var mk = sized(
+                h('span', {
+                  class: 'tl-mark issued',
+                  title: 'Issued ' + str(m.kind) + ' at ' + time(m.ts),
+                }),
+                'left',
+                pos(m.ts),
+              );
+              track.appendChild(mk);
+              track.appendChild(
+                sized(
+                  h('span', { class: 'tl-tag issued', text: 'ISSUED' }),
+                  'left',
+                  Math.min(88, pos(m.ts) + 1),
+                ),
+              );
+            });
+          reused
+            .filter(function (m) {
+              return m.sensor === name && m.ts;
+            })
+            .forEach(function (m) {
+              track.appendChild(
+                sized(
+                  h('span', {
+                    class: 'tl-mark reused',
+                    title: 'Reused ' + str(m.kind) + ' at ' + time(m.ts),
+                  }),
+                  'left',
+                  pos(m.ts),
+                ),
+              );
+              track.appendChild(
+                sized(
+                  h('span', { class: 'tl-tag reused', text: 'REUSED' }),
+                  'left',
+                  Math.max(0, Math.min(88, pos(m.ts) - 10)),
+                ),
+              );
+            });
+          return [h('span', { class: 'tl-name', text: name.toUpperCase() }), track];
+        });
+
+        // What it did: consecutive requests to the same decoy on one sensor become one step.
+        var steps = [];
+        reqs.forEach(function (x) {
+          var last = steps[steps.length - 1];
+          if (last && last.kind === 'req' && last.sensor === x.m.sensor && last.node === x.q.node) {
+            last.n++;
+            return;
+          }
+          steps.push({
+            kind: 'req',
+            ts: num(x.q.ts),
+            sensor: x.m.sensor,
+            node: x.q.node,
+            q: x.q,
+            n: 1,
+          });
+        });
+        issued.forEach(function (m) {
+          if (m.ts) steps.push({ kind: 'issued', ts: m.ts, sensor: m.sensor, k: m.kind });
+        });
+        reused.forEach(function (m) {
+          if (m.ts)
+            steps.push({ kind: 'reused', ts: m.ts, sensor: m.sensor, k: m.kind, path: m.path });
+        });
+        steps.sort(function (x, y) {
+          return x.ts - y.ts || (x.kind === 'req' ? 1 : -1);
+        });
+        var shown =
+          steps.length > 40
+            ? steps.slice(0, 20).concat([{ kind: 'gap', n: steps.length - 40 }], steps.slice(-20))
+            : steps;
+
+        var thinks = [];
+        reqs.forEach(function (x) {
+          if (x.q.thinkMs != null && num(x.q.thinkMs) >= 0) thinks.push(num(x.q.thinkMs));
+        });
+        var buckets = [
+          ['<1 S', 0, 1000],
+          ['1–5', 1000, 5000],
+          ['5–15', 5000, 15000],
+          ['15–60', 15000, 60000],
+          ['>60 S', 60000, Infinity],
+        ].map(function (b) {
+          return [
+            b[0],
+            thinks.filter(function (t) {
+              return t >= b[1] && t < b[2];
+            }).length,
+          ];
+        });
+        var bmax = Math.max.apply(
+          null,
+          buckets
+            .map(function (b) {
+              return b[1];
+            })
+            .concat([1]),
+        );
+        var ips = [],
+          uas = [],
+          fps = [],
+          tools = [];
+        members.forEach(function (m) {
+          var ex = m.extra || {};
+          (ex.ips || [m.ip]).forEach(function (ip) {
+            if (ip && ips.indexOf(ip) < 0) ips.push(ip);
+          });
+          if (m.userAgent && uas.indexOf(m.userAgent) < 0) uas.push(m.userAgent);
+          if (ex.headerFingerprint && fps.indexOf(ex.headerFingerprint) < 0)
+            fps.push(ex.headerFingerprint);
+          if (m.tool && tools.indexOf(m.tool) < 0) tools.push(m.tool);
+        });
+        var canIssued = members.reduce(function (n, m) {
+          return n + (m.canaries || []).length;
+        }, 0);
+        var told = null;
+        members.forEach(function (m) {
+          ((m.extra && m.extra.captures) || []).forEach(function (c) {
+            var fl = c && c.fields && typeof c.fields === 'object' ? c.fields : {};
+            Object.keys(fl).forEach(function (k) {
+              var v = str(fl[k]);
+              if (!told && v.length >= 20 && /\s/.test(v))
+                told = { path: str(c.path), field: k, text: v };
+            });
+          });
+        });
+        var reasons =
+          (best.extra &&
+            best.extra.score &&
+            Array.isArray(best.extra.score.reasons) &&
+            best.extra.score.reasons) ||
+          [];
+        var indicators = ['# agent-trap actor ' + a.id, '# addresses'].concat(
+          ips,
+          ['# user agents'],
+          uas,
+          ['# canary tokens issued'],
+          members.reduce(function (acc, m) {
+            return acc.concat(
+              (m.canaries || []).map(function (c) {
+                return str(c.token);
+              }),
+            );
+          }, []),
+        );
+        var exportBtn = h('button', { type: 'button', class: 'btn-black', text: 'Export report' });
+        exportBtn.addEventListener('click', function () {
+          download('agent-trap-' + a.id + '.json', 'application/json', JSON.stringify(a, null, 2));
+        });
+        var copyBtn = h(
+          'button',
+          { type: 'button', class: 'btn-line' },
+          h('span', { class: 'label', text: 'Copy indicators' }),
+        );
+        copyBtn.addEventListener('click', function () {
+          copy(indicators.join('\n') + '\n', copyBtn);
+        });
+        var nSensors = a.sensors.length;
         setMain(
-          hero(
-            h('a', { class: 'back', href: '#/actors', text: '← Actors' }),
-            'Actor ' + str(a.id),
-            a.crossSensor
-              ? 'Seen on ' +
-                  a.sensors.join(', ') +
-                  '. Credentials issued on one sensor were used on another.'
-              : 'Seen on ' + a.sensors.join(', ') + '.',
-            cells,
+          h(
+            'section',
+            { class: 'band actor-band' },
+            h(
+              'div',
+              { class: 'band-main wide' },
+              h(
+                'div',
+                { class: 'band-eyebrow' },
+                h('span', {
+                  text:
+                    'ACTOR ' + str(a.id) + ' · ' + plural(members.length, 'SESSION', 'SESSIONS'),
+                }),
+                h('a', { href: '#/actors', text: 'Back to actors' }),
+              ),
+              h('h1', {
+                class: 'band-title',
+                text:
+                  CAT[cat] +
+                  (nSensors > 1 ? ' across ' + words(nSensors) + ' traps' : ' on one trap'),
+              }),
+              h('div', { class: 'band-actions' }, exportBtn, copyBtn),
+            ),
+            h(
+              'div',
+              { class: 'band-col' },
+              h('span', { class: 'k', text: 'CLASSIFICATION' }),
+              h('span', { class: 'col-big', text: SHORT[cat].toUpperCase() }),
+              h(
+                'span',
+                { class: 'row' },
+                h('span', { class: 'k', text: 'AI SCORE' }),
+                h('span', { text: num(best.score) + ' / 100' }),
+              ),
+              sized(h('span', { class: 'striped' }), 'width', num(best.score)),
+              reasons.slice(0, 4).map(function (x, i) {
+                return h(
+                  'span',
+                  { class: 'row' },
+                  h('span', { class: 'k', text: i ? '' : 'EVIDENCE' }),
+                  h('span', {
+                    title: str(x.detail),
+                    text:
+                      '+' + num(x.points) + ' ' + str(x.code).replace(/[-_]/g, ' ').toUpperCase(),
+                  }),
+                );
+              }),
+            ),
+            h(
+              'div',
+              { class: 'band-col' },
+              h(
+                'span',
+                { class: 'row' },
+                h('span', { class: 'k', text: 'THINK TIME' }),
+                h('span', { text: plural(thinks.length, 'GAP', 'GAPS') }),
+              ),
+              h('span', {
+                class: 'col-big',
+                text: thinks.length
+                  ? (median(thinks) / 1000).toFixed(median(thinks) < 10000 ? 1 : 0) + ' S'
+                  : '—',
+              }),
+              h('span', { class: 'k', text: 'DISTRIBUTION' }),
+              buckets.map(function (b) {
+                return h(
+                  'span',
+                  { class: 'mix' },
+                  h('span', { text: b[0] }),
+                  hbar((b[1] / bmax) * 100),
+                  h('span', { class: 'n', text: b[1] }),
+                );
+              }),
+            ),
           ),
           h(
             'div',
             { class: 'page' },
             h(
-              'div',
+              'section',
               { class: 'page-main' },
               h(
-                'section',
+                'div',
                 null,
-                h('h2', { class: 'section-title', text: 'Sessions' }),
-                table(SESSION_COLS, sessionRows(a.members), ''),
+                sectionLabel(
+                  'TIMELINE · ' +
+                    hm(t0) +
+                    ' – ' +
+                    hm(t1) +
+                    ' UTC' +
+                    (t1 - t0 > 86400000 ? ' (' + span(t1 - t0) + ')' : ''),
+                ),
+                h('div', { class: 'tl' }, timelineRows),
               ),
+              h(
+                'div',
+                null,
+                sectionLabel('WHAT IT DID'),
+                shown.map(function (s) {
+                  if (s.kind === 'gap')
+                    return h('div', {
+                      class: 'step gap',
+                      text: '… ' + plural(s.n, 'more step', 'more steps') + ' …',
+                    });
+                  var head, rest;
+                  if (s.kind === 'issued') {
+                    head = 'Received a ' + str(s.k).replace(/_/g, ' ') + '.';
+                    rest = 'It is a canary.';
+                  } else if (s.kind === 'reused') {
+                    head = 'Used the ' + str(s.k).replace(/_/g, ' ') + '.';
+                    rest = s.path ? 'Presented it on ' + str(s.path) + '.' : 'Presented it here.';
+                  } else {
+                    head = str(s.q.method) + ' ' + str(s.q.path) + qs(s.q.query);
+                    rest =
+                      pretty(s.node) +
+                      ' · ' +
+                      str(s.q.status) +
+                      (s.n > 1 ? ' · ' + s.n + ' requests' : '');
+                  }
+                  return h(
+                    'div',
+                    { class: 'step' + (s.kind !== 'req' ? ' ' + s.kind : '') },
+                    h('span', { class: 't', title: time(s.ts), text: hm(s.ts) }),
+                    h('span', { class: 'w', text: str(s.sensor) }),
+                    h(
+                      'span',
+                      null,
+                      h('b', { text: head }),
+                      ' ',
+                      h('span', { class: 'muted', text: rest }),
+                    ),
+                  );
+                }),
+              ),
+            ),
+            h(
+              'aside',
+              { class: 'page-side' },
               h(
                 'section',
                 null,
-                h('h2', { class: 'section-title', text: 'Canary trail' }),
-                table(
-                  [['Kind'], ['Issued on'], [''], ['Used on']],
-                  a.links.map(function (l) {
-                    return h(
-                      'tr',
-                      null,
-                      h('td', { class: 'mono', text: str(l.kind) }),
-                      h(
-                        'td',
-                        null,
-                        h('a', {
-                          class: 'mono',
-                          href: sessionHref(l.issuedOn.sensor, l.issuedOn.id),
-                          text: str(l.issuedOn.sensor) + ' / ' + str(l.issuedOn.id),
-                        }),
-                      ),
-                      h('td', { text: '→' }),
-                      h(
-                        'td',
-                        null,
-                        h('a', {
-                          class: 'mono',
-                          href: sessionHref(l.seenOn.sensor, l.seenOn.id),
-                          text: str(l.seenOn.sensor) + ' / ' + str(l.seenOn.id),
-                        }),
-                      ),
-                    );
-                  }),
-                  '',
-                ),
+                h('div', { class: 'h', text: 'Cost to the attacker' }),
+                h('div', { class: 'cost', text: compact(a.tokens) }),
+                h('div', {
+                  class: 'muted',
+                  text:
+                    'tokens served in ' +
+                    span(Math.max(60000, num(a.lastSeen) - num(a.firstSeen))) +
+                    ' over ' +
+                    plural(num(a.requests), 'request', 'requests'),
+                }),
+              ),
+              told
+                ? h(
+                    'section',
+                    { class: 'told' },
+                    h('div', { class: 'k', text: 'IT TOLD US · ' + told.field.toUpperCase() }),
+                    h('div', { class: 'quote', text: '"' + told.text.slice(0, 400) + '"' }),
+                  )
+                : null,
+              h(
+                'dl',
+                { class: 'facts' },
+                h('dt', { text: 'ADDRESSES' }),
+                h('dd', { text: ips.slice(0, 8).join(', ') + (ips.length > 8 ? ' …' : '') }),
+                h('dt', { text: 'TOOL' }),
+                h('dd', {
+                  text: tools.length ? tools.join(', ') : uas[0] ? str(uas[0]).slice(0, 80) : '—',
+                }),
+                h('dt', { text: 'HEADERS' }),
+                h('dd', {
+                  text:
+                    fps.length === 1 && nSensors > 1
+                      ? 'same order hash on every sensor'
+                      : fps.length === 1
+                        ? 'one order hash'
+                        : fps.length + ' different order hashes',
+                }),
+                h('dt', { text: 'CANARIES' }),
+                h('dd', { text: canIssued + ' issued · ' + a.links.length + ' reused' }),
               ),
             ),
           ),
@@ -1261,10 +2327,292 @@
       .catch(fail);
   }
 
-  // --- router ---------------------------------------------------------------------------
+  // --- Canaries -----------------------------------------------------------------------------
+
+  function canariesView(gen, onlyReused) {
+    api('api/canaries')
+      .then(function (list) {
+        if (gen !== state.gen) return;
+        var reused = list.filter(function (c) {
+          return c.reusedOn.length;
+        });
+        var cross = reused.filter(function (c) {
+          return c.reusedOn.some(function (u) {
+            return u.sensor !== c.sensor;
+          });
+        });
+        var rows = onlyReused ? reused : list;
+        var sel = h(
+          'select',
+          { 'aria-label': 'Show' },
+          [
+            ['', 'All canaries'],
+            ['reused', 'Reused only'],
+          ].map(function (o) {
+            var opt = h('option', { value: o[0], text: o[1] });
+            if ((onlyReused ? 'reused' : '') === o[0]) opt.selected = true;
+            return opt;
+          }),
+        );
+        sel.addEventListener('change', function () {
+          location.hash = sel.value ? '#/canaries/reused' : '#/canaries';
+        });
+        setMain(
+          h(
+            'div',
+            { class: 'page-main' },
+            pageHead(
+              'Canaries',
+              'Every fake credential the hub saw a trap hand out, and where it came back.',
+              h('label', { class: 'plain-select' }, sel),
+            ),
+            h(
+              'div',
+              { class: 'statline' },
+              h(
+                'div',
+                null,
+                h('span', { class: 'k', text: 'ISSUED' }),
+                h('span', { class: 'v', text: list.length.toLocaleString() }),
+              ),
+              h(
+                'div',
+                null,
+                h('span', { class: 'k', text: 'REUSED' }),
+                h('span', { class: 'v', text: reused.length.toLocaleString() }),
+              ),
+              h(
+                'div',
+                null,
+                h('span', { class: 'k', text: 'ACROSS SENSORS' }),
+                h('span', {
+                  class: 'v' + (cross.length ? ' bad' : ''),
+                  text: cross.length.toLocaleString(),
+                }),
+              ),
+            ),
+            table(
+              [['Issued'], ['Sensor'], ['Kind'], ['Token'], ['Issued to'], ['Reused on']],
+              rows.map(function (c) {
+                return h(
+                  'tr',
+                  { class: c.reusedOn.length ? 'hot' : null },
+                  h('td', { class: 'nowrap', title: time(c.issuedAt), text: ago(c.issuedAt) }),
+                  h('td', { class: 'mono nowrap', text: str(c.sensor) }),
+                  h('td', { class: 'mono nowrap', text: str(c.kind) }),
+                  h('td', { class: 'mono token-cell', title: str(c.path), text: str(c.token) }),
+                  h(
+                    'td',
+                    null,
+                    h('a', {
+                      class: 'mono',
+                      href: sessionHref(c.sensor, c.session),
+                      text: str(c.session),
+                    }),
+                  ),
+                  h(
+                    'td',
+                    null,
+                    c.reusedOn.length
+                      ? c.reusedOn.map(function (u) {
+                          return h('a', {
+                            class: 'mono block',
+                            href: sessionHref(u.sensor, u.id),
+                            text: str(u.sensor) + ' / ' + str(u.id),
+                          });
+                        })
+                      : h('span', { class: 'muted', text: '—' }),
+                  ),
+                );
+              }),
+              onlyReused ? 'No canary has come back yet.' : 'No canaries issued yet.',
+            ),
+          ),
+        );
+      })
+      .catch(fail);
+  }
+
+  // --- Alerts -------------------------------------------------------------------------------
+
+  var ALERT_TYPE = {
+    canary: 'Canary',
+    campaign: 'Campaign',
+    silent: 'Silent',
+    disk: 'Disk',
+    version: 'Version',
+  };
+  function alertsView(gen) {
+    api('api/alerts')
+      .then(function (r) {
+        if (gen !== state.gen) return;
+        setMain(
+          h(
+            'div',
+            { class: 'page-main' },
+            pageHead(
+              'Alerts',
+              'What needed your eyes, now and before. The hub checks every minute while it runs.',
+            ),
+            h(
+              'section',
+              null,
+              h('h2', { class: 'mid-title', text: 'Now' }),
+              r.active.length
+                ? h('div', { class: 'eye-grid' }, r.active.map(attentionCard))
+                : h('p', { class: 'calm', text: 'Nothing needs you right now.' }),
+            ),
+            h(
+              'section',
+              null,
+              h('h2', { class: 'mid-title', text: 'History' }),
+              table(
+                [['Started'], ['State'], ['Type'], ['What']],
+                r.history.map(function (x) {
+                  return h(
+                    'tr',
+                    null,
+                    h('td', {
+                      class: 'nowrap',
+                      title: time(x.firstAt),
+                      text: time(x.firstAt).slice(0, 16),
+                    }),
+                    h('td', {
+                      class: 'nowrap ' + (x.clearedAt ? 'muted' : 'amber'),
+                      text: x.clearedAt ? 'cleared ' + ago(x.clearedAt) : 'active',
+                    }),
+                    h('td', { class: 'mono nowrap', text: ALERT_TYPE[x.type] || str(x.type) }),
+                    h(
+                      'td',
+                      null,
+                      h('b', { text: str(x.title) }),
+                      h('div', { class: 'muted small', text: str(x.body) }),
+                    ),
+                  );
+                }),
+                'No alerts yet.',
+              ),
+            ),
+            h(
+              'section',
+              null,
+              h('h2', { class: 'mid-title', text: 'Events · 30 days' }),
+              table(
+                [['Time'], ['Sensor'], ['Event']],
+                r.events.map(function (e) {
+                  var cells = [
+                    h('td', { class: 'mono nowrap', text: time(e.ts) }),
+                    h('td', { class: 'mono nowrap', text: str(e.sensor) }),
+                    h(
+                      'td',
+                      null,
+                      h('span', {
+                        class: 'kind k-' + eventKind(e).toLowerCase(),
+                        text: eventKind(e),
+                      }),
+                      ' ',
+                      eventTitle(e),
+                    ),
+                  ];
+                  return e.session
+                    ? linkRow(sessionHref(e.sensor, e.session), cells)
+                    : h('tr', null, cells);
+                }),
+                'No canary reuse or sensor resets in 30 days.',
+              ),
+            ),
+          ),
+        );
+      })
+      .catch(fail);
+  }
+
+  // --- Hub settings -------------------------------------------------------------------------
+
+  function settingsView(gen) {
+    loadFleet()
+      .then(function (f) {
+        if (gen !== state.gen) return;
+        var hub = f.hub || {};
+        var cmds = [
+          'agent-trap hub list',
+          'agent-trap hub add <name> http://localhost:' +
+            nextPort(f.sensors) +
+            ' --token=<hub-token> --region=<REGION>',
+          'agent-trap hub remove <name>',
+          'agent-trap hub --port ' +
+            str(hub.port || 9000) +
+            (hub.dir ? ' --dir ' + str(hub.dir) : ''),
+        ].join('\n');
+        var copyBtn = h(
+          'button',
+          { type: 'button', class: 'copy' },
+          icon(['M8 8h12v12H8z', 'M16 8V4H4v12h4']),
+          h('span', { class: 'label', text: 'Copy commands' }),
+        );
+        copyBtn.addEventListener('click', function () {
+          copy(cmds, copyBtn);
+        });
+        setMain(
+          h(
+            'div',
+            { class: 'page-main' },
+            pageHead(
+              'Hub settings',
+              'Read-only here. Change sensors with the CLI; the hub picks changes up within seconds. Tokens are never shown.',
+            ),
+            h(
+              'dl',
+              { class: 'spec settings' },
+              h('dt', { text: 'Version' }),
+              h('dd', { text: str(hub.version) }),
+              h('dt', { text: 'Listening' }),
+              h('dd', { class: 'mono', text: str(hub.host) + ':' + str(hub.port) }),
+              h('dt', { text: 'Data' }),
+              h('dd', { class: 'mono', text: str(hub.dir) || '—' }),
+              h('dt', { text: 'Storage' }),
+              h('dd', { text: 'SQLite (hub.db), sensors in sensors.json' }),
+            ),
+            h('h2', { class: 'mid-title', text: 'Sensors' }),
+            table(
+              [['Name'], ['URL'], ['Region'], ['Token'], ['Status'], ['Version'], ['Last reply']],
+              f.sensors.map(function (s) {
+                return linkRow(sensorHref(s.name), [
+                  h('td', { class: 'mono nowrap', text: str(s.name) }),
+                  h('td', { class: 'mono', text: str(s.url) }),
+                  h('td', { text: str(s.region) || '—' }),
+                  h('td', {
+                    class: s.tokenSet ? null : 'amber',
+                    text: s.tokenSet ? 'set' : 'not set',
+                  }),
+                  h('td', {
+                    class: s.status === 'online' ? 'ok' : 'amber',
+                    title: s.lastError || null,
+                    text:
+                      s.status === 'online'
+                        ? 'live'
+                        : s.status === 'connecting'
+                          ? 'connecting'
+                          : 'silent',
+                  }),
+                  h('td', { class: 'mono', text: (s.version || '—') + (s.outdated ? ' ↑' : '') }),
+                  h('td', { class: 'nowrap', text: s.lastContact ? ago(s.lastContact) : 'never' }),
+                ]);
+              }),
+              'No sensors yet.',
+            ),
+            h('h2', { class: 'mid-title', text: 'Commands' }),
+            h('div', { class: 'cmd' }, h('pre', { text: cmds }), copyBtn),
+          ),
+        );
+      })
+      .catch(fail);
+  }
+
+  // --- router -------------------------------------------------------------------------------
 
   function route() {
-    var parts = location.hash
+    return location.hash
       .replace(/^#\/?/, '')
       .split('/')
       .map(function (p) {
@@ -1274,32 +2622,42 @@
           return '';
         }
       });
-    return parts;
   }
+
+  var NAV = {
+    fleet: 'fleet',
+    sensor: 'fleet',
+    sessions: 'fleet',
+    s: 'fleet',
+    live: 'live',
+    traffic: 'traffic',
+    actors: 'actors',
+    canaries: 'canaries',
+    alerts: 'alerts',
+    settings: 'settings',
+  };
 
   function render() {
     var gen = ++state.gen;
     clearInterval(state.timer);
     var p = route();
     var section = p[0] || 'fleet';
-    var nav =
-      {
-        fleet: 'fleet',
-        sensor: 'fleet',
-        sessions: 'fleet',
-        s: 'fleet',
-        live: 'live',
-        traffic: 'traffic',
-        actors: 'actors',
-      }[section] || 'fleet';
+    var nav = NAV[section] || 'fleet';
+    document.body.setAttribute('data-page', nav);
     Array.prototype.forEach.call(document.querySelectorAll('.nav-link'), function (a) {
       a.classList.toggle('active', a.getAttribute('data-route') === nav);
     });
     if (!main.firstChild) setMain(h('p', { class: 'loading', text: 'Loading…' }));
+    // Pages that do not read the fleet themselves still refresh the sidebar and banner.
+    if (/^(actors|canaries|alerts|s)$/.test(section) && !(section === 'actors' && p[1]))
+      loadFleet().catch(function () {});
     if (section === 'live') return liveView(gen);
-    if (section === 'traffic') return trafficView(gen, p[1] || '');
+    if (section === 'traffic') return trafficView(gen, p[1] || '', p[2] || '');
     if (section === 'actors' && p[1]) return actorView(gen, p[1]);
     if (section === 'actors') return actorsView(gen);
+    if (section === 'canaries') return canariesView(gen, p[1] === 'reused');
+    if (section === 'alerts') return alertsView(gen);
+    if (section === 'settings') return settingsView(gen);
     if (section === 's' && p[1] && p[2]) return detailView(gen, p[1], p[2]);
     if (section === 'sensor' && p[1]) return sessionsView(gen, { sensor: p[1] });
     if (section === 'sessions') return sessionsView(gen, p[1] ? { category: p[1] } : null);
@@ -1310,7 +2668,7 @@
   }
 
   window.addEventListener('hashchange', function () {
-    main.replaceChildren();
+    fill(main);
     window.scrollTo(0, 0);
     render();
   });

@@ -7,6 +7,7 @@ import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { VERSION } from '@agent-trap/core';
 import { createHubHandler } from './api.js';
+import { AlertMonitor } from './alerts.js';
 import { SensorPoller, type PollerOptions } from './poller.js';
 import { hubDir, readSensors, sensorsMtime, type SensorConfig } from './sensors.js';
 import { HubStore } from './store.js';
@@ -78,12 +79,25 @@ export async function startHub(opts: HubOptions = {}): Promise<RunningHub> {
   const timer = setInterval(() => void reload(), opts.reloadMs ?? 5000);
   timer.unref();
 
+  // Conditions are evaluated on a timer too, so their history is kept with no console open.
+  const monitor = new AlertMonitor(store, () => sensors);
+  const alertTimer = setInterval(() => {
+    try {
+      monitor.current();
+    } catch (e) {
+      log(`agent-trap hub: alert check failed: ${(e as Error).message}`);
+    }
+  }, 60_000);
+  alertTimer.unref();
+
   let port = opts.port ?? 9000;
   const handler = createHubHandler({
     store,
     sensors: () => sensors,
     ...(opts.token ? { token: opts.token } : {}),
+    alerts: monitor,
     info: {
+      dir,
       host,
       get port() {
         return port;
@@ -136,6 +150,7 @@ export async function startHub(opts: HubOptions = {}): Promise<RunningHub> {
     },
     close: async () => {
       clearInterval(timer);
+      clearInterval(alertTimer);
       await Promise.all([...pollers.values()].map((p) => p.poller.stop()));
       await new Promise<void>((ok) => {
         server.close(() => ok());

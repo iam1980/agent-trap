@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="light">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -10,7 +10,7 @@
   <body>
     <div id="banner" class="banner" role="status" hidden></div>
     <div class="shell">
-      <nav class="side" aria-label="Hub">
+      <nav class="side" aria-label="Console">
         <a class="brand" href="#/">
           <svg
             width="24"
@@ -86,9 +86,55 @@
           </svg>
           Actors
         </a>
+        <a class="nav-link" data-route="canaries" href="#/canaries">
+          <svg
+            width="18"
+            height="18"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.6"
+            aria-hidden="true"
+          >
+            <circle cx="8" cy="15" r="4" />
+            <path d="m11 12 9-9M16 7l3 3" />
+          </svg>
+          Canaries
+        </a>
+        <a class="nav-link" data-route="alerts" href="#/alerts">
+          <svg
+            width="18"
+            height="18"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.6"
+            aria-hidden="true"
+          >
+            <path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4z" />
+            <path d="M10 21h4" />
+          </svg>
+          Alerts
+        </a>
+        <a class="nav-link" data-route="settings" href="#/settings">
+          <svg
+            width="18"
+            height="18"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.6"
+            aria-hidden="true"
+          >
+            <circle cx="12" cy="12" r="3" />
+            <path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M5 19l2-2M17 7l2-2" />
+          </svg>
+          Hub settings
+        </a>
         <div class="side-foot">
           <div id="stats" class="side-card"></div>
           <div id="hub-info" class="side-trap"></div>
+          <div id="theme" class="theme" role="group" aria-label="Theme"></div>
         </div>
       </nav>
       <main id="main"></main>

@@ -1,15 +1,20 @@
 /**
  * Hub HTTP API and console, as a Web Fetch handler. Same-origin JSON for the
- * console; everything is read-only.
+ * console; everything is read-only. Sensor tokens never leave the hub.
  */
 import { DASHBOARD_HEADERS, authorized } from '@agent-trap/core';
 import { HUB_ASSETS } from './ui/assets.generated.js';
+import { actorGroups, actorId, refKey } from './actors.js';
+import { AlertMonitor, compareVersions, newestVersion, SILENT_MS } from './alerts.js';
 import type { SensorConfig } from './sensors.js';
-import type { HubStore, Link, SessionRef, StoredSession } from './store.js';
+import type { HubStore, StoredSession } from './store.js';
+
+export { actorGroups } from './actors.js';
 
 /** A sensor counts as online if its health answered within this window. */
 export const ONLINE_MS = 90_000;
 const MAX_WAIT_MS = 30_000;
+const DAY = 86_400_000;
 
 export interface HubApiOptions {
   store: HubStore;
@@ -17,7 +22,8 @@ export interface HubApiOptions {
   /** Required on every request when set (Bearer, or Basic with any user). */
   token?: string;
   now?: () => number;
-  info?: { host: string; port: number; version: string };
+  info?: { host: string; port: number; version: string; dir?: string };
+  alerts?: AlertMonitor;
 }
 
 const ASSET_TYPES: Record<string, string> = {
@@ -40,52 +46,19 @@ function respond(status: number, body: unknown, extra: Record<string, string> = 
 
 const sleep = (ms: number) => new Promise((ok) => setTimeout(ok, ms));
 
-function key(r: SessionRef): string {
-  return `${r.sensor}\u0000${r.id}`;
-}
-
-/** Group sessions joined by canary links (union-find). */
-export function actorGroups(links: Link[]): { members: SessionRef[]; links: Link[] }[] {
-  const parent = new Map<string, string>();
-  const refs = new Map<string, SessionRef>();
-  const find = (k: string): string => {
-    let r = k;
-    while (parent.get(r) !== r) r = parent.get(r)!;
-    parent.set(k, r);
-    return r;
-  };
-  const add = (r: SessionRef) => {
-    const k = key(r);
-    if (!parent.has(k)) {
-      parent.set(k, k);
-      refs.set(k, r);
-    }
-    return k;
-  };
-  for (const l of links) {
-    const a = find(add(l.issuedOn));
-    const b = find(add(l.seenOn));
-    if (a !== b) parent.set(a, b);
-  }
-  const groups = new Map<string, { members: SessionRef[]; links: Link[] }>();
-  for (const k of parent.keys()) {
-    const root = find(k);
-    if (!groups.has(root)) groups.set(root, { members: [], links: [] });
-    groups.get(root)!.members.push(refs.get(k)!);
-  }
-  for (const l of links) groups.get(find(key(l.issuedOn)))!.links.push(l);
-  return [...groups.values()];
-}
-
 function sessionOut(s: StoredSession) {
   return { sensor: s.sensor, ...s.summary, category: s.category };
 }
 
+const versionOf = (h: Record<string, unknown> | null) =>
+  h && typeof h.version === 'string' ? h.version : undefined;
+
 export function createHubHandler(opts: HubApiOptions) {
   const { store } = opts;
   const now = opts.now ?? Date.now;
+  const monitor = opts.alerts ?? new AlertMonitor(store, opts.sensors);
 
-  function sensorStatus(cfg: SensorConfig) {
+  function sensorStatus(cfg: SensorConfig, newest: string | undefined) {
     const st = store.state(cfg.name);
     const t = now();
     const online =
@@ -93,27 +66,63 @@ export function createHubHandler(opts: HubApiOptions) {
       t - st.lastOk < ONLINE_MS &&
       !(st.lastErrorAt != null && st.lastErrorAt > st.lastOk);
     const counts = store.sensorCounts(cfg.name);
+    const version = versionOf(st.health);
+    const trend = store.diskTrend(cfg.name, t);
+    const ports = store.ports(cfg.name, t - DAY);
+    const contact = st.lastContact ?? st.lastOk;
     return {
       name: cfg.name,
       url: cfg.url,
       region: cfg.region ?? null,
+      tokenSet: !!cfg.token,
       status: online
         ? 'online'
         : st.lastOk == null && st.lastError == null
           ? 'connecting'
           : 'offline',
+      silent: contact != null && t - contact > SILENT_MS,
       lastOk: st.lastOk,
+      lastContact: contact,
       lastError: st.lastError,
       lastErrorAt: st.lastErrorAt,
+      version: version ?? null,
+      outdated: !!(version && newest && compareVersions(version, newest) < 0),
       health: st.health,
+      disk: {
+        ...((st.health?.disk as Record<string, unknown> | undefined) ?? {}),
+        trend: trend ? { daysLeft: trend.daysLeft, bytesPerDay: trend.bytesPerDay } : null,
+      },
       epoch: st.epoch,
       cursor: st.cursor,
       ...counts,
+      who24: store.activeByCategory(cfg.name, t - DAY),
+      ports24: Object.keys(ports).length ? ports : null,
       hourly: store.hourly(cfg.name, t, 48),
     };
   }
 
-  function actors() {
+  /** The newest cross-sensor canary reuse of the last 24 h, for the banner. */
+  function bannerEvent() {
+    const links = store.links();
+    for (const e of store.eventsOfType(['canary.reused'], now() - DAY, 20)) {
+      const d = e.data as { crossSensor?: boolean; kind?: string; issuedOn?: { sensor: string } };
+      if (!d.crossSensor || !e.session) continue;
+      const g = actorGroups(links).find((x) =>
+        x.members.some((m) => refKey(m) === refKey({ sensor: e.sensor, id: e.session! })),
+      );
+      return {
+        seq: e.seq,
+        ts: e.ts,
+        kind: d.kind ?? null,
+        issuedOn: d.issuedOn?.sensor ?? null,
+        seenOn: e.sensor,
+        actor: g ? actorId(g.members) : null,
+      };
+    }
+    return null;
+  }
+
+  function actorSummaries() {
     return actorGroups(store.links())
       .map((g) => {
         const members = g.members
@@ -121,22 +130,34 @@ export function createHubHandler(opts: HubApiOptions) {
           .filter((s): s is StoredSession => !!s);
         const sensors = [...new Set(g.members.map((m) => m.sensor))];
         return {
-          id: members.length
-            ? `A-${members
-                .map((m) => m.id)
-                .sort()[0]!
-                .slice(1, 7)}`
-            : 'A-?',
+          id: actorId(g.members),
           sensors,
           crossSensor: sensors.length > 1,
           firstSeen: Math.min(...members.map((m) => m.createdAt)),
           lastSeen: Math.max(...members.map((m) => m.lastSeen)),
           tokens: members.reduce((a, m) => a + m.tokens, 0),
+          requests: members.reduce((a, m) => a + Number(m.summary.requestCount ?? 0), 0),
           members: members.map(sessionOut),
           links: g.links,
         };
       })
       .sort((a, b) => b.lastSeen - a.lastSeen);
+  }
+
+  function actorDetail(id: string) {
+    const g = actorGroups(store.links()).find((x) => actorId(x.members) === id);
+    if (!g) return undefined;
+    const summary = actorSummaries().find((a) => a.id === id)!;
+    const members = g.members
+      .map((m) => store.getSession(m.sensor, m.id))
+      .filter((s): s is StoredSession => !!s)
+      .map((s) => ({
+        ...sessionOut(s),
+        extra: s.extra,
+        requests: store.requests(s.sensor, s.id, 300).reverse(),
+        canaries: store.canariesOf(s.sensor, s.id),
+      }));
+    return { ...summary, members };
   }
 
   return async (request: Request): Promise<Response> => {
@@ -165,22 +186,36 @@ export function createHubHandler(opts: HubApiOptions) {
     };
 
     if (path === '/api/fleet') {
-      const sensors = opts.sensors().map(sensorStatus);
+      const t = now();
+      const cfgs = opts.sensors();
+      const newest = newestVersion(cfgs.map((c) => versionOf(store.state(c.name).health)));
+      const sensors = cfgs.map((c) => sensorStatus(c, newest));
       const latest = store.latestEvents(1)[0];
+      const last30 = store.totalsSince(t - 30 * DAY);
       return respond(200, {
-        now: now(),
-        hub: opts.info ?? null,
+        now: t,
+        hub: opts.info ? { ...opts.info, storage: 'sqlite' } : null,
+        newestVersion: newest ?? null,
         sensors,
         totals: {
           sensors: sensors.length,
           online: sensors.filter((s) => s.status === 'online').length,
           sessions: sensors.reduce((a, s) => a + s.sessions, 0),
           tokens: sensors.reduce((a, s) => a + s.tokens, 0),
+          sessions30: last30.sessions,
+          tokens30: last30.tokens,
+          regions: [...new Set(cfgs.map((c) => c.region).filter(Boolean))],
           byCategory: sensors.reduce<Record<string, number>>((a, s) => {
             for (const [k, v] of Object.entries(s.byCategory)) a[k] = (a[k] ?? 0) + v;
             return a;
           }, {}),
         },
+        attention: monitor.current(t),
+        banner: bannerEvent(),
+        daily: store.daily(t, 30).map((d) => ({
+          day: d.day,
+          sessions: Object.values(d.byCategory).reduce((a, b) => a + b, 0),
+        })),
         lastEvent: latest ? latest.ts : null,
         lastSeq: store.lastSeq(),
       });
@@ -206,6 +241,8 @@ export function createHubHandler(opts: HubApiOptions) {
       });
     }
     if (path === '/api/sessions') {
+      const ip = url.searchParams.get('ip');
+      if (ip) return respond(200, store.sessionsByIp(ip.slice(0, 64)).map(sessionOut));
       const sensor = url.searchParams.get('sensor') ?? undefined;
       const category = url.searchParams.get('category') ?? undefined;
       const list = store.listSessions({
@@ -221,10 +258,10 @@ export function createHubHandler(opts: HubApiOptions) {
       if (!s) return respond(404, { error: 'not found' });
       const me = { sensor: s.sensor, id: s.id };
       const group = actorGroups(store.links()).find((g) =>
-        g.members.some((x) => key(x) === key(me)),
+        g.members.some((x) => refKey(x) === refKey(me)),
       );
       const linked = (group?.members ?? [])
-        .filter((x) => key(x) !== key(me))
+        .filter((x) => refKey(x) !== refKey(me))
         .map((x) => store.getSession(x.sensor, x.id))
         .filter((x): x is StoredSession => !!x)
         .map(sessionOut);
@@ -232,6 +269,7 @@ export function createHubHandler(opts: HubApiOptions) {
         session: { ...sessionOut(s), extra: s.extra },
         requests: store.requests(s.sensor, s.id),
         canaries: store.canariesOf(s.sensor, s.id),
+        actor: group ? actorId(group.members) : null,
         linked,
         links: group?.links ?? [],
       });
@@ -239,9 +277,27 @@ export function createHubHandler(opts: HubApiOptions) {
     if (path === '/api/traffic') {
       const days = Math.max(1, num('days', 30, 365));
       const sensor = url.searchParams.get('sensor') || undefined;
-      return respond(200, { days: store.daily(now(), days, sensor), sensor: sensor ?? null });
+      return respond(200, {
+        days: store.daily(now(), days, sensor),
+        nodes: store.nodeCounts(now() - days * DAY, sensor),
+        sensor: sensor ?? null,
+      });
     }
-    if (path === '/api/actors') return respond(200, actors());
+    if (path === '/api/actors') return respond(200, actorSummaries());
+    const a = /^\/api\/actors\/(A-[\w-]{1,16})$/.exec(path);
+    if (a) {
+      const d = actorDetail(a[1]!);
+      return d ? respond(200, d) : respond(404, { error: 'not found' });
+    }
+    if (path === '/api/canaries') return respond(200, store.canaries(1000));
+    if (path === '/api/alerts') {
+      const t = now();
+      return respond(200, {
+        active: monitor.current(t),
+        history: store.alerts(500),
+        events: store.eventsOfType(['canary.reused', 'sensor.reset'], t - 30 * DAY, 200),
+      });
+    }
     return respond(404, { error: 'not found' });
   };
 }
