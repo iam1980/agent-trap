@@ -69,33 +69,41 @@ function mockFetch() {
       crawler: 0,
       unclassified: 0,
     }));
-    const body = u.startsWith('api/stats')
+    const body = u.startsWith('api/health')
       ? {
-          sessions: 1,
-          last24h: 1,
-          byLabel: { 'likely-llm-agent': 1 },
-          byCategory: { 'ai-agent': 1, scanner: 0, human: 0, crawler: 0, unclassified: 0 },
-          daily,
-          traffic: { appRequests: 10, appVisitorsToday: 3, trapRequests: 4, since: 0 },
-          canaryReuse: 0,
+          version: '9.9.9',
+          uptimeSec: 3600,
+          storage: 'sqlite',
+          retentionDays: 30,
+          disk: { totalBytes: 5e9, freeBytes: 6e8, freePct: 12 },
         }
-      : u.startsWith('api/sessions/')
-        ? { session, canaries: [{ kind: 'api_key', token: EVIL, path: EVIL }] }
-        : [
-            {
-              id: 'sEVIL',
-              ip: EVIL,
-              userAgent: EVIL,
-              lastSeenAt: 0,
-              requestCount: 1,
-              score: 90,
-              label: 'likely-llm-agent',
-              classification: EVIL,
-              category: 'ai-agent',
-              confidence: 'high',
-              tool: EVIL,
-            },
-          ];
+      : u.startsWith('api/stats')
+        ? {
+            sessions: 1,
+            last24h: 1,
+            byLabel: { 'likely-llm-agent': 1 },
+            byCategory: { 'ai-agent': 1, scanner: 0, human: 0, crawler: 0, unclassified: 0 },
+            daily,
+            traffic: { appRequests: 10, appVisitorsToday: 3, trapRequests: 4, since: 0 },
+            canaryReuse: 0,
+          }
+        : u.startsWith('api/sessions/')
+          ? { session, canaries: [{ kind: 'api_key', token: EVIL, path: EVIL }] }
+          : [
+              {
+                id: 'sEVIL',
+                ip: EVIL,
+                userAgent: EVIL,
+                lastSeenAt: 0,
+                requestCount: 1,
+                score: 90,
+                label: 'likely-llm-agent',
+                classification: EVIL,
+                category: 'ai-agent',
+                confidence: 'high',
+                tool: EVIL,
+              },
+            ];
     return new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } });
   }) as typeof fetch;
 }
@@ -116,6 +124,8 @@ describe('dashboard rendering of attacker-controlled data', () => {
     expect(main.querySelectorAll('img, script').length).toBe(0);
     expect(main.querySelector('.cat.ai-agent')).not.toBeNull(); // category rendered
     expect(main.textContent).toContain('AI agent');
+    expect(document.getElementById('trap-info')?.textContent).toContain('v9.9.9');
+    if (hash === '#/') expect(main.querySelector('.disk.low')?.textContent).toContain('12%'); // disk free, flagged low
     expect((window as unknown as { __pwned?: number }).__pwned).toBeUndefined();
   });
 });

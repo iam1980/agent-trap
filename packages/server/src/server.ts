@@ -1,10 +1,11 @@
 import dns from 'node:dns/promises';
 import http, { type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { Readable } from 'node:stream';
 import {
   Metrics,
+  diskUsage,
   loadPersistedState,
   MemoryStorage,
   type PersistedState,
@@ -57,15 +58,19 @@ export const nodeDns: DnsResolver = {
 /** Secret + admin token: configured values win, else generated once and kept in the data dir. */
 export function resolveSecrets(
   cfg: LoadedConfig,
-): PersistedState & { secret?: string; adminToken?: string } {
+): PersistedState & { secret?: string; adminToken?: string; hubToken?: string } {
   const state = loadPersistedState(cfg.server.dataDir);
+  const configured = {
+    secret: cfg.core.secret,
+    adminToken: cfg.server.admin.token,
+    hubToken: cfg.server.admin.hubToken,
+  };
   return {
     ...state,
-    ...(cfg.core.secret ? { secret: cfg.core.secret } : {}),
-    ...(cfg.server.admin.token ? { adminToken: cfg.server.admin.token } : {}),
-    created: state.created.filter((c) =>
-      c === 'secret' ? !cfg.core.secret : !cfg.server.admin.token,
-    ),
+    ...(configured.secret ? { secret: configured.secret } : {}),
+    ...(configured.adminToken ? { adminToken: configured.adminToken } : {}),
+    ...(configured.hubToken ? { hubToken: configured.hubToken } : {}),
+    created: state.created.filter((c) => !configured[c]),
   };
 }
 
@@ -239,6 +244,20 @@ export async function startServer(
   if (cfg.server.admin.enabled) {
     const handler = adminHandler(trap, metrics, adminToken, {
       dashboard: cfg.server.dashboard.enabled,
+      ...(secrets.hubToken ? { readToken: secrets.hubToken } : {}),
+      health: () => {
+        const disk = diskUsage(
+          sqlite
+            ? dirname(resolve(cfg.server.storage.path ?? join(cfg.server.dataDir, 'agent-trap.db')))
+            : cfg.server.dataDir,
+        );
+        return {
+          storage: sqlite ? 'sqlite' : 'memory',
+          retentionDays: cfg.server.storage.retentionDays,
+          ...(sqlite ? { sessionsStored: sqlite.sessionCount() } : {}),
+          ...(disk ? { disk } : {}),
+        };
+      },
     });
     admin = http.createServer((req, res) => {
       handler(req, res).catch(() => {

@@ -1,4 +1,10 @@
-import type { CanaryRecord, SessionRecord, SessionSummary } from './types.js';
+import type {
+  CanaryRecord,
+  ChangeFeedPage,
+  SessionChange,
+  SessionRecord,
+  SessionSummary,
+} from './types.js';
 
 /**
  * Storage interface. Implementations: in-memory (default, here), SQLite
@@ -17,6 +23,19 @@ export interface TrapStorage {
   putCanary(record: CanaryRecord): Promise<void>;
   getCanary(core: string): Promise<CanaryRecord | undefined>;
   listCanaries(sessionId: string): Promise<CanaryRecord[]>;
+  /**
+   * Optional change feed: sessions written after revision `after`, oldest change
+   * first. Every putSession gets the next revision of a counter that only grows,
+   * so a reader that keeps the returned cursor never misses or repeats a write.
+   */
+  listChanges?(after: number, limit: number): Promise<ChangeFeedPage>;
+}
+
+/** Random id for a store's change feed (any runtime). */
+export function newEpoch(): string {
+  const b = new Uint8Array(8);
+  crypto.getRandomValues(b);
+  return Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
 }
 
 export function summarize(s: SessionRecord): SessionSummary {
@@ -44,6 +63,10 @@ export class MemoryStorage implements TrapStorage {
   private tags = new Map<string, string>();
   private canaries = new Map<string, CanaryRecord>();
   private bySession = new Map<string, Set<string>>();
+  private revs = new Map<string, number>();
+  private rev = 0;
+  /** In-memory data is gone after a restart, so each process is a new epoch. */
+  private readonly epoch = newEpoch();
 
   constructor(private readonly maxSessions = 10_000) {}
 
@@ -61,6 +84,7 @@ export class MemoryStorage implements TrapStorage {
     this.sessions.delete(session.id);
     this.sessions.set(session.id, structuredClone(session));
     this.tags.set(session.tag, session.id);
+    this.revs.set(session.id, ++this.rev);
     while (this.sessions.size > this.maxSessions) {
       const oldest = this.sessions.keys().next().value as string;
       this.evict(oldest);
@@ -70,6 +94,7 @@ export class MemoryStorage implements TrapStorage {
   private evict(id: string) {
     const s = this.sessions.get(id);
     this.sessions.delete(id);
+    this.revs.delete(id);
     if (s) this.tags.delete(s.tag);
     for (const core of this.bySession.get(id) ?? []) this.canaries.delete(core);
     this.bySession.delete(id);
@@ -86,6 +111,21 @@ export class MemoryStorage implements TrapStorage {
       .sort((a, b) => b.lastSeenAt - a.lastSeenAt)
       .slice(offset, offset + limit)
       .map(summarize);
+  }
+
+  async listChanges(after: number, limit: number): Promise<ChangeFeedPage> {
+    const ids = [...this.revs.entries()].filter(([, r]) => r > after).sort((a, b) => a[1] - b[1]);
+    const page = ids.slice(0, limit);
+    const changes: SessionChange[] = page.map(([id, rev]) => ({
+      ...summarize(this.sessions.get(id)!),
+      rev,
+    }));
+    return {
+      epoch: this.epoch,
+      cursor: page.length ? page[page.length - 1]![1] : Math.max(after, 0),
+      changes,
+      more: ids.length > page.length,
+    };
   }
 
   async putCanary(record: CanaryRecord) {

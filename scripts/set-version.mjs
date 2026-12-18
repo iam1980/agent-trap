@@ -17,6 +17,10 @@ for (const dir of readdirSync(join(root, 'packages'))) {
   pkg.version = v;
   writeFileSync(p, `${JSON.stringify(pkg, null, 2)}\n`);
 }
+writeFileSync(
+  join(root, 'packages/core/src/version.ts'),
+  `// Written by scripts/set-version.mjs: do not edit.\nexport const VERSION = '${v}';\n`,
+);
 const chart = join(root, 'deploy/helm/agent-trap/Chart.yaml');
 writeFileSync(
   chart,

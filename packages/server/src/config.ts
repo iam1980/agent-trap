@@ -32,6 +32,8 @@ export const serverSchema = z
         host: z.string().default('0.0.0.0'),
         /** Bearer token for the admin API. Strongly recommended. */
         token: z.string().min(16).optional(),
+        /** Read-only token for the optional fleet hub (GET /api/* only). Generated if unset. */
+        hubToken: z.string().min(16).optional(),
       })
       .strict()
       .default({}),
@@ -148,6 +150,7 @@ export function loadConfig(
   set('AGENT_TRAP_HOST', (v) => (s.host = v));
   set('AGENT_TRAP_ADMIN_PORT', (v) => (sub('admin').port = num(v)));
   set('AGENT_TRAP_ADMIN_TOKEN', (v) => (sub('admin').token = v));
+  set('AGENT_TRAP_HUB_TOKEN', (v) => (sub('admin').hubToken = v));
   set('AGENT_TRAP_ADMIN_ENABLED', (v) => (sub('admin').enabled = /^(1|true|yes|on)$/i.test(v)));
   set('AGENT_TRAP_UPSTREAM', (v) => (s.upstream = v));
   set('AGENT_TRAP_APP_URL', (v) => (s.appUrl = v));

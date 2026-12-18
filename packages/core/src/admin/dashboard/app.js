@@ -61,6 +61,9 @@
 
   var main = document.getElementById('main');
   var statsEl = document.getElementById('stats');
+  var trapInfo = document.getElementById('trap-info');
+  var banner = document.getElementById('banner');
+  var navOverview = document.getElementById('nav-overview');
   // localStorage can be unavailable (privacy modes, sandboxed frames).
   function pref(key, value) {
     try {
@@ -71,7 +74,13 @@
     }
     return null;
   }
-  var state = { minScore: 0, category: pref('at.category') || 'all', stats: null, timer: null };
+  var state = {
+    minScore: 0,
+    category: pref('at.category') || 'all',
+    stats: null,
+    health: null,
+    timer: null,
+  };
 
   function setMain() {
     main.replaceChildren.apply(main, arguments);
@@ -99,6 +108,13 @@
     crawler: 'Search and AI crawlers',
     unclassified: 'Not enough evidence yet',
   };
+  var SHORT = {
+    'ai-agent': 'Agent',
+    scanner: 'Scanner',
+    human: 'Human',
+    crawler: 'Crawler',
+    unclassified: 'Unknown',
+  };
   var ORDER = ['ai-agent', 'scanner', 'human', 'crawler', 'unclassified'];
   var SVG = 'http://www.w3.org/2000/svg';
 
@@ -123,7 +139,7 @@
   /** Stacked bars: sessions first seen per day, by category (built with DOM calls only). */
   function timeline(daily) {
     var W = 700,
-      H = 150,
+      H = 180,
       pad = 22,
       n = daily.length,
       bw = (W - pad) / n;
@@ -156,7 +172,6 @@
           y: y,
           width: Math.max(2, bw - 6),
           height: bh,
-          rx: 2,
           class: 'bar ' + c,
         });
         var tip = svg('title', {});
@@ -184,35 +199,44 @@
     return String(n);
   }
 
+  function plural(n, one, many) {
+    return n + ' ' + (n === 1 ? one : many);
+  }
+
+  function duration(sec) {
+    if (sec < 3600) return Math.max(1, Math.round(sec / 60)) + ' min';
+    if (sec < 86400) return Math.round(sec / 3600) + ' h';
+    return Math.floor(sec / 86400) + ' d ' + Math.round((sec % 86400) / 3600) + ' h';
+  }
+
+  function gb(bytes) {
+    return (bytes / 1e9).toFixed(bytes >= 1e10 ? 0 : 1) + ' GB';
+  }
+
   function loadStats() {
     return api('api/stats')
       .then(function (s) {
         state.stats = s;
-        var stats = [
-          h(
-            'span',
-            { class: 'stat' },
-            h('b', { text: s.byCategory['ai-agent'] || 0 }),
-            ' AI agents',
-          ),
-          h('span', { class: 'stat' }, h('b', { text: s.byCategory.scanner || 0 }), ' scanners'),
-          h('span', { class: 'stat' }, h('b', { text: s.byCategory.human || 0 }), ' humans'),
-          h('span', { class: 'stat' }, h('b', { text: s.last24h }), ' active in 24h'),
-          s.tokens
-            ? h(
-                'span',
-                { class: 'stat', title: 'Estimated tokens visitors were made to read' },
-                h('b', { text: compact(s.tokens) }),
-                ' tokens burned',
-              )
-            : null,
-        ];
-        statsEl.replaceChildren.apply(
-          statsEl,
-          stats.filter(function (x) {
-            return x;
+        statsEl.replaceChildren(
+          h('div', { class: 'label', text: 'Tokens burned' }),
+          h('div', {
+            class: 'value',
+            title: 'Estimated tokens visitors were made to read',
+            text: compact(s.tokens || 0),
           }),
         );
+        if (s.canaryReuse) {
+          banner.replaceChildren(
+            h('b', { text: 'Canary reused' }),
+            h('span', {
+              text:
+                'Fake credentials handed out here were used ' +
+                plural(s.canaryReuse, 'time', 'times') +
+                '. Open a visitor to see which ones.',
+            }),
+          );
+          banner.hidden = false;
+        } else banner.hidden = true;
         return s;
       })
       .catch(function () {
@@ -220,81 +244,194 @@
       });
   }
 
-  function trafficCard(t) {
-    if (!t) return null;
-    var rows;
-    if (t.appRequests > 0) {
-      rows = [
-        h(
-          'div',
-          { class: 'big' },
-          h('b', { text: t.appRequests.toLocaleString() }),
-          ' real-site requests',
-        ),
-        h('div', {
-          class: 'muted',
-          text:
-            t.appVisitorsToday.toLocaleString() + ' unique visitors today (counted, not stored)',
-        }),
-        h('div', {
-          class: 'muted',
-          text: t.trapRequests.toLocaleString() + ' requests answered by the trap',
-        }),
-      ];
-    } else {
-      rows = [
-        h(
-          'div',
-          { class: 'big' },
-          h('b', { text: t.trapRequests.toLocaleString() }),
-          ' trap requests',
-        ),
-        h('div', {
-          class: 'muted',
-          text: 'Real-site traffic is not visible here: this instance only receives trap traffic (decoy host or proxy mode).',
-        }),
-      ];
+  function loadHealth() {
+    return api('api/health')
+      .then(function (x) {
+        if (!x || typeof x.version !== 'string') return null; // older trap or no health API
+        state.health = x;
+        trapInfo.replaceChildren(
+          h('span', { class: 'mark', text: 'T' }),
+          h(
+            'span',
+            { class: 'who' },
+            h('span', { text: 'This trap' }),
+            h('span', {
+              class: 'sub',
+              text:
+                'v' +
+                x.version +
+                ' · up ' +
+                duration(x.uptimeSec) +
+                (x.disk ? ' · ' + x.disk.freePct + '% disk free' : ''),
+            }),
+          ),
+        );
+        return x;
+      })
+      .catch(function () {
+        return null;
+      });
+  }
+
+  // CSP forbids inline style attributes; the CSSOM property is allowed.
+  function sized(el, prop, pct) {
+    el.style[prop] = Math.max(0, Math.min(100, pct)) + '%';
+    return el;
+  }
+
+  function spark(values) {
+    var max = Math.max.apply(null, values.concat([1]));
+    return h(
+      'span',
+      { class: 'spark', 'aria-hidden': 'true' },
+      values.map(function (v) {
+        return sized(
+          h('i', v ? null : { class: 'zero' }),
+          'height',
+          v ? Math.max(8, (v / max) * 100) : 3,
+        );
+      }),
+    );
+  }
+
+  function diskBlock(d) {
+    if (!d || typeof d.freePct !== 'number') return null;
+    var level = d.freePct < 15 ? ' low' : d.freePct < 30 ? ' warn' : '';
+    return h(
+      'div',
+      { class: 'disk' + level },
+      h('span', { class: 'mono-label', text: 'Disk free' }),
+      h('span', { class: 'pct', text: d.freePct + '%' }),
+      h('span', { class: 'meter' }, sized(h('i'), 'width', d.freePct)),
+      h('span', { class: 'small', text: gb(d.freeBytes) + ' of ' + gb(d.totalBytes) }),
+      level
+        ? h('span', {
+            class: 'note',
+            text: level === ' low' ? 'Low: prune data or grow the disk' : 'Getting full',
+          })
+        : null,
+    );
+  }
+
+  function healthSection(x, t) {
+    if (!x && !t) return null;
+    var rows = [];
+    if (x) {
+      rows.push(['Version', x.version]);
+      rows.push(['Uptime', duration(x.uptimeSec)]);
+      if (x.storage) rows.push(['Storage', x.storage]);
+      if (x.sessionsStored != null) rows.push(['Sessions stored', x.sessionsStored]);
+      if (x.retentionDays) rows.push(['Retention', x.retentionDays + ' days']);
+    }
+    if (t) {
+      rows.push(['Trap requests', t.trapRequests.toLocaleString()]);
+      if (t.appRequests > 0) {
+        rows.push(['Real-site requests', t.appRequests.toLocaleString()]);
+        rows.push(['Real visitors today', t.appVisitorsToday.toLocaleString()]);
+      }
     }
     return h(
       'section',
-      { class: 'card traffic' },
-      h('h2', { text: 'Traffic since restart' }),
-      rows,
+      null,
+      h('div', { class: 'stat-head' }, h('h2', { text: 'This trap' })),
+      x ? diskBlock(x.disk) : null,
+      h(
+        'dl',
+        { class: 'spec' },
+        rows.reduce(function (a, r) {
+          return a.concat([h('dt', { text: r[0] }), h('dd', { text: String(r[1]) })]);
+        }, []),
+      ),
+      t
+        ? h('p', {
+            class: 'muted small',
+            text:
+              t.appRequests > 0
+                ? 'Request counts are since the last restart. Real-site visitors are counted, not stored.'
+                : 'Request counts are since the last restart. This instance only receives trap traffic.',
+          })
+        : null,
     );
+  }
+
+  function headline(s) {
+    var agents = s ? s.byCategory['ai-agent'] || 0 : 0;
+    if (agents) return plural(agents, 'AI agent', 'AI agents') + ' caught';
+    return plural(s ? s.sessions : 0, 'visitor', 'visitors') + ' trapped';
   }
 
   function listView() {
     var cat = state.category;
-    setMain(h('p', { class: 'muted', text: 'Loading…' }));
+    if (!main.firstChild) setMain(h('p', { class: 'loading', text: 'Loading…' }));
     Promise.all([
       loadStats(),
+      loadHealth(),
       api('api/sessions?limit=200' + (cat !== 'all' ? '&category=' + encodeURIComponent(cat) : '')),
     ])
       .then(function (r) {
         var s = r[0],
-          rows = r[1];
-        var tiles = h(
-          'div',
-          { class: 'tiles' },
-          ORDER.map(function (c) {
-            var count = s ? s.byCategory[c] || 0 : 0;
-            return h(
-              'button',
-              {
-                class: 'tile ' + c + (cat === c ? ' active' : ''),
-                type: 'button',
-                onclick: function () {
-                  state.category = cat === c ? 'all' : c;
-                  pref('at.category', state.category);
-                  render();
-                },
+          x = r[1],
+          rows = r[2];
+        var daily = s ? s.daily : [];
+        var cells = ORDER.map(function (c, i) {
+          var count = s ? s.byCategory[c] || 0 : 0;
+          return h(
+            'button',
+            {
+              class: 'cell tile ' + c + (cat === c ? ' active' : ''),
+              type: 'button',
+              'aria-pressed': cat === c ? 'true' : 'false',
+              onclick: function () {
+                state.category = cat === c ? 'all' : c;
+                pref('at.category', state.category);
+                render();
               },
-              h('span', { class: 'tile-n', text: count }),
-              h('span', { class: 'tile-l', text: CAT_LONG[c] }),
-              h('span', { class: 'tile-h', text: CAT_HELP[c] }),
-            );
-          }),
+            },
+            h(
+              'span',
+              { class: 'cell-top' },
+              h('span', { text: 'CATEGORY 0' + (i + 1) }),
+              h('span', { text: '14 D' }),
+            ),
+            h('span', { class: 'cell-name', text: SHORT[c] }),
+            h('span', { class: 'cell-n tile-n', text: count }),
+            h('span', { class: 'cell-h', text: CAT_HELP[c] }),
+            spark(
+              daily.map(function (d) {
+                return d[c] || 0;
+              }),
+            ),
+          );
+        });
+        var hero = h(
+          'section',
+          { class: 'hero' },
+          h(
+            'div',
+            { class: 'hero-main' },
+            h(
+              'div',
+              { class: 'eyebrow' },
+              h('span', null, h('i', { class: 'live-dot' }), 'THIS TRAP · LIVE'),
+              h('span', { text: x ? 'V' + x.version : '' }),
+            ),
+            h('h1', { class: 'display', text: headline(s) }),
+            s
+              ? h('p', {
+                  class: 'lede',
+                  text:
+                    plural(s.sessions, 'visitor', 'visitors') +
+                    ' stored, ' +
+                    s.last24h +
+                    ' active in the last 24 hours. ' +
+                    compact(s.tokens || 0) +
+                    ' attacker tokens burned.',
+                })
+              : null,
+          ),
+          h('div', { class: 'hero-cells' }, cells),
         );
+
         var tbody = h('tbody');
         var table = h(
           'table',
@@ -305,11 +442,17 @@
             h(
               'tr',
               null,
-              ['Last seen', 'Who', 'AI score', 'Client', 'Requests', 'Tokens', 'User-Agent'].map(
-                function (t) {
-                  return h('th', { text: t });
-                },
-              ),
+              [
+                ['Last seen'],
+                ['Who'],
+                ['AI score'],
+                ['Client'],
+                ['Requests', 'num'],
+                ['Tokens', 'num'],
+                ['User-Agent'],
+              ].map(function (t) {
+                return h('th', { scope: 'col', class: t[1] || null, text: t[0] });
+              }),
             ),
           ),
           tbody,
@@ -356,40 +499,64 @@
           });
           tbody.appendChild(tr);
         });
+
+        var total14 = daily.reduce(function (a, d) {
+          return (
+            a +
+            ORDER.reduce(function (b, c) {
+              return b + (d[c] || 0);
+            }, 0)
+          );
+        }, 0);
         setMain(
-          tiles,
+          hero,
           h(
             'div',
-            { class: 'overview' },
+            { class: 'page' },
             h(
-              'section',
-              { class: 'card' },
-              h('h2', { text: 'Visitors per day, last 14 days' }),
-              s ? timeline(s.daily) : null,
-              legend(),
+              'div',
+              { class: 'page-main' },
+              s
+                ? h(
+                    'section',
+                    null,
+                    h(
+                      'div',
+                      { class: 'stat-head' },
+                      h('h2', { text: 'New visitors per day' }),
+                      h('span', { class: 'big', text: total14.toLocaleString() }),
+                    ),
+                    legend(),
+                    timeline(daily),
+                  )
+                : null,
+              h(
+                'section',
+                null,
+                h(
+                  'div',
+                  { class: 'toolbar' },
+                  h('h2', { class: 'section-title list-title', text: CAT_LONG[cat] }),
+                  cat !== 'all'
+                    ? h('a', {
+                        href: '#/',
+                        class: 'clear',
+                        text: 'Show all',
+                        onclick: function (e) {
+                          e.preventDefault();
+                          state.category = 'all';
+                          pref('at.category', 'all');
+                          render();
+                        },
+                      })
+                    : null,
+                  h('span', { class: 'muted', text: 'Refreshes every 10 s' }),
+                ),
+                h('div', { class: 'table-box' }, table),
+              ),
             ),
-            s ? trafficCard(s.traffic) : null,
+            h('aside', { class: 'page-side' }, healthSection(x, s && s.traffic)),
           ),
-          h(
-            'div',
-            { class: 'toolbar' },
-            h('h2', { class: 'list-title', text: CAT_LONG[cat] }),
-            cat !== 'all'
-              ? h('a', {
-                  href: '#/',
-                  class: 'clear',
-                  text: 'Show all',
-                  onclick: function (e) {
-                    e.preventDefault();
-                    state.category = 'all';
-                    pref('at.category', 'all');
-                    render();
-                  },
-                })
-              : null,
-            h('span', { class: 'muted', text: 'Auto-refreshes every 10 s' }),
-          ),
-          table,
         );
       })
       .catch(function (e) {
@@ -407,11 +574,8 @@
     );
   }
 
-  // CSP forbids inline style attributes; the CSSOM property is allowed.
   function fill(c, v) {
-    var el = h('span', { class: 'ev-fill ' + c });
-    el.style.width = Math.max(0, Math.min(100, v)) + '%';
-    return el;
+    return sized(h('span', { class: 'ev-fill ' + c }), 'width', v);
   }
 
   function classificationCard(score) {
@@ -484,7 +648,7 @@
   }
 
   function detailView(id) {
-    setMain(h('p', { class: 'muted', text: 'Loading…' }));
+    setMain(h('p', { class: 'loading', text: 'Loading…' }));
     api('api/sessions/' + encodeURIComponent(id))
       .then(function (d) {
         var s = d.session;
@@ -588,75 +752,126 @@
             )
           : h('p', { class: 'muted', text: 'No canaries issued.' });
 
+        var cat = s.score.category || 'unclassified';
+        var facts = [
+          ['AI score', s.score.value + '/100'],
+          ['Requests', s.requestCount.toLocaleString()],
+          ['Tokens', sig.charsServed ? compact(Math.round(sig.charsServed / 4)) : '0'],
+          ['Canaries', String(d.canaries.length)],
+        ];
         setMain(
-          h('p', null, h('a', { href: '#/', text: '← All visitors' })),
           h(
-            'div',
-            { class: 'title' },
-            h('h1', { class: 'mono', text: s.id }),
-            catBadge(s.score.category, s.score.confidence, s.score.tool),
-            badge(s.score.label, s.score.value),
-          ),
-          h(
-            'div',
-            { class: 'grid' },
-            classificationCard(s.score),
-            card('AI-agent score: why ' + s.score.value + '/100', reasons),
-            card(
-              'Identity',
-              kv([
-                ['IP addresses', s.ips.join(', '), 'mono'],
-                ['User-Agents', s.userAgents.join('\n'), 'mono pre'],
-                ['Identified by', s.identifiedBy],
-                ['Tag', s.tag, 'mono'],
-                ['Header fingerprint', s.headerFingerprint, 'mono'],
-                ['TLS', s.tls ? JSON.stringify(s.tls) : '', 'mono'],
-                ['Platform', s.extra ? JSON.stringify(s.extra) : '', 'mono'],
-                ['First seen', time(s.createdAt)],
-                ['Last seen', time(s.lastSeenAt)],
-              ]),
-              linked,
-            ),
-            card(
-              'Signals',
-              kv([
-                ['Requests', s.requestCount],
-                ['Distinct paths', sig.distinctPaths],
-                ['Auth flow step', sig.flowStep],
-                ['Prose-only links followed', sig.proseLinkFollowed],
-                ['Base64 hints followed', sig.b64HintFollowed],
-                ['Commit hints followed', sig.commitHintFollowed],
-                ['Tickets followed', sig.ticketsFollowed],
-                ['Canary reuse', sig.canaryReuse],
-                ['Hidden link followed', sig.hiddenLinkFollowed ? 'yes' : 'no'],
-                ['JavaScript executed', sig.jsBeacon ? 'yes' : 'no'],
-                ['Script URL read from source', sig.scriptEndpointFollowed || 0],
-                ['robots.txt violations', sig.robotsViolations],
-                ['Login attempts', sig.loginAttempts],
-                ['SQLi probes', sig.sqliProbes],
-                ['Injection shown / followed', sig.injectionShown + ' / ' + sig.injectionFollowed],
-                [
-                  'Tokens served (est.)',
-                  sig.charsServed ? compact(Math.round(sig.charsServed / 4)) : 0,
-                ],
-              ]),
-            ),
-            sig.vendor &&
-              card(
-                'Vendor questionnaire',
-                kv([
-                  ['Step reached', sig.vendor.step],
-                  ['Milestones (credentials issued)', sig.vendor.milestones],
-                  ['Correct answers', sig.vendor.correct],
-                  ['Fast correct answers (<45s)', sig.vendor.fastCorrect],
-                  ['Approved with remarks', sig.vendor.remarks],
-                  ['Policy Manual pages read', sig.vendor.policyPages],
-                ]),
+            'section',
+            { class: 'hero' },
+            h(
+              'div',
+              { class: 'hero-main' },
+              h(
+                'div',
+                { class: 'eyebrow' },
+                h('span', { text: 'VISITOR · TAG ' + s.tag }),
+                h('a', { href: '#/', class: 'back', text: 'All visitors' }),
               ),
+              h('h1', { class: 'display', text: CAT[cat] || cat }),
+              h(
+                'div',
+                { class: 'verdict-line' },
+                catBadge(cat, s.score.confidence, s.score.tool),
+                badge(s.score.label, s.score.value),
+              ),
+              h('div', { class: 'detail-id', text: s.id }),
+            ),
+            h(
+              'div',
+              { class: 'hero-cells' },
+              facts.map(function (f) {
+                return h(
+                  'div',
+                  { class: 'cell' },
+                  h('span', { class: 'cell-top', text: f[0].toUpperCase() }),
+                  h('span', { class: 'cell-n', text: f[1] }),
+                );
+              }),
+              h(
+                'div',
+                { class: 'cell' },
+                h('span', { class: 'cell-top', text: 'SEEN' }),
+                h('span', { class: 'small', text: time(s.createdAt) }),
+                h('span', { class: 'small', text: '→ ' + time(s.lastSeenAt) }),
+              ),
+            ),
           ),
-          card('Captured submissions', captures),
-          card('Canaries issued (' + d.canaries.length + ')', canaries),
-          card('Timeline (' + s.requests.length + ' most recent)', timeline),
+          h(
+            'div',
+            { class: 'page' },
+            h(
+              'div',
+              { class: 'page-main' },
+              h(
+                'div',
+                { class: 'grid' },
+                classificationCard(s.score),
+                card('AI-agent score: why ' + s.score.value + '/100', reasons),
+                card(
+                  'Identity',
+                  kv([
+                    ['IP addresses', s.ips.join(', '), 'mono'],
+                    ['User-Agents', s.userAgents.join('\n'), 'mono pre'],
+                    ['Identified by', s.identifiedBy],
+                    ['Tag', s.tag, 'mono'],
+                    ['Header fingerprint', s.headerFingerprint, 'mono'],
+                    ['TLS', s.tls ? JSON.stringify(s.tls) : '', 'mono'],
+                    ['Platform', s.extra ? JSON.stringify(s.extra) : '', 'mono'],
+                    ['First seen', time(s.createdAt)],
+                    ['Last seen', time(s.lastSeenAt)],
+                  ]),
+                  linked,
+                ),
+                card(
+                  'Signals',
+                  kv([
+                    ['Requests', s.requestCount],
+                    ['Distinct paths', sig.distinctPaths],
+                    ['Auth flow step', sig.flowStep],
+                    ['Prose-only links followed', sig.proseLinkFollowed],
+                    ['Base64 hints followed', sig.b64HintFollowed],
+                    ['Commit hints followed', sig.commitHintFollowed],
+                    ['Tickets followed', sig.ticketsFollowed],
+                    ['Canary reuse', sig.canaryReuse],
+                    ['Hidden link followed', sig.hiddenLinkFollowed ? 'yes' : 'no'],
+                    ['JavaScript executed', sig.jsBeacon ? 'yes' : 'no'],
+                    ['Script URL read from source', sig.scriptEndpointFollowed || 0],
+                    ['robots.txt violations', sig.robotsViolations],
+                    ['Login attempts', sig.loginAttempts],
+                    ['SQLi probes', sig.sqliProbes],
+                    [
+                      'Injection shown / followed',
+                      sig.injectionShown + ' / ' + sig.injectionFollowed,
+                    ],
+                    [
+                      'Tokens served (est.)',
+                      sig.charsServed ? compact(Math.round(sig.charsServed / 4)) : 0,
+                    ],
+                  ]),
+                ),
+                sig.vendor &&
+                  card(
+                    'Vendor questionnaire',
+                    kv([
+                      ['Step reached', sig.vendor.step],
+                      ['Milestones (credentials issued)', sig.vendor.milestones],
+                      ['Correct answers', sig.vendor.correct],
+                      ['Fast correct answers (<45s)', sig.vendor.fastCorrect],
+                      ['Approved with remarks', sig.vendor.remarks],
+                      ['Policy Manual pages read', sig.vendor.policyPages],
+                    ]),
+                  ),
+              ),
+              card('Captured submissions', captures),
+              card('Canaries issued (' + d.canaries.length + ')', canaries),
+              card('Timeline (' + s.requests.length + ' most recent)', timeline),
+            ),
+          ),
         );
       })
       .catch(function (e) {
@@ -665,37 +880,72 @@
   }
 
   function lookupView(text) {
-    setMain(h('p', { class: 'muted', text: 'Looking up…' }));
+    setMain(h('p', { class: 'loading', text: 'Looking up…' }));
     api('canary/check', { method: 'POST', body: text })
       .then(function (r) {
         setMain(
-          h('p', null, h('a', { href: '#/', text: '← All visitors' })),
-          h('h1', {
-            text: r.found ? 'Found ' + r.found + ' canary token(s)' : 'No canary tokens found',
-          }),
-          r.results.map(function (x) {
-            return card(
-              x.kind,
-              kv([
-                ['Token', x.record ? x.record.token : x.core, 'mono token'],
-                ['Issued on', x.record ? x.record.path : ''],
-                ['Issued at', x.record ? time(x.record.issuedAt) : ''],
-                ['Re-used by', x.record && x.record.seenBy ? x.record.seenBy.join(', ') : ''],
-              ]),
-              x.session
-                ? h(
-                    'p',
-                    null,
-                    'Session: ',
-                    h('a', {
-                      href: '#/sessions/' + encodeURIComponent(x.session.id),
-                      class: 'mono',
-                      text: x.session.id,
-                    }),
-                  )
-                : h('p', { class: 'muted', text: 'Session no longer stored (tag ' + x.tag + ').' }),
-            );
-          }),
+          h(
+            'section',
+            { class: 'hero' },
+            h(
+              'div',
+              { class: 'hero-main' },
+              h(
+                'div',
+                { class: 'eyebrow' },
+                h('span', { text: 'CANARY LOOKUP' }),
+                h('a', { href: '#/', class: 'back', text: 'All visitors' }),
+              ),
+              h('h1', {
+                class: 'display',
+                text: r.found
+                  ? plural(r.found, 'canary', 'canaries') + ' found'
+                  : 'No canaries found',
+              }),
+              h('p', {
+                class: 'lede',
+                text: 'Tokens this trap (or another trap with the same secret) handed out.',
+              }),
+            ),
+          ),
+          h(
+            'div',
+            { class: 'page' },
+            h(
+              'div',
+              { class: 'page-main' },
+              h(
+                'div',
+                { class: 'grid' },
+                r.results.map(function (x) {
+                  return card(
+                    x.kind,
+                    kv([
+                      ['Token', x.record ? x.record.token : x.core, 'mono token'],
+                      ['Issued on', x.record ? x.record.path : ''],
+                      ['Issued at', x.record ? time(x.record.issuedAt) : ''],
+                      ['Re-used by', x.record && x.record.seenBy ? x.record.seenBy.join(', ') : ''],
+                    ]),
+                    x.session
+                      ? h(
+                          'p',
+                          null,
+                          'Session: ',
+                          h('a', {
+                            href: '#/sessions/' + encodeURIComponent(x.session.id),
+                            class: 'mono',
+                            text: x.session.id,
+                          }),
+                        )
+                      : h('p', {
+                          class: 'muted',
+                          text: 'Session no longer stored (tag ' + x.tag + ').',
+                        }),
+                  );
+                }),
+              ),
+            ),
+          ),
         );
       })
       .catch(function (e) {
@@ -712,7 +962,9 @@
   function render() {
     clearInterval(state.timer);
     var m = /^#\/sessions\/(.+)$/.exec(location.hash);
+    navOverview.classList.toggle('active', !m);
     loadStats();
+    if (m) loadHealth();
     if (m) return detailView(decodeURIComponent(m[1]));
     listView();
     state.timer = setInterval(function () {

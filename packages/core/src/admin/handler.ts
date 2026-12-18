@@ -4,18 +4,22 @@
  * an unguessable path on the site itself).
  *
  * Auth: `Authorization: Bearer <token>`, or HTTP Basic with the token as password
- * (any user name) so browsers can open the dashboard.
+ * (any user name) so browsers can open the dashboard. An optional read-only token
+ * (for the fleet hub) may only GET the JSON API.
  *
  *   GET  <base>/                        dashboard
  *   GET  <base>/healthz                 (no auth)
  *   GET  <base>/metrics                 Prometheus
  *   GET  <base>/api/stats
  *   GET  <base>/api/sessions?limit=&offset=&minScore=
- *   GET  <base>/api/sessions/:id        full record + issued canaries
+ *   GET  <base>/api/sessions/:id        full record + issued canaries (?requestsAfter=n: only newer requests)
+ *   GET  <base>/api/changes?after=&limit=&wait=   change feed for the optional fleet hub
+ *   GET  <base>/api/health              version, uptime, storage, disk
  *   GET  <base>/canary/check?token=...  or POST any text to scan
  *   GET  <base>/robots.txt-lines
  */
 import type { AgentTrap } from '../engine.js';
+import { VERSION } from '../version.js';
 import { DASHBOARD_HEADERS, dashboardAsset } from './assets.js';
 import type { Metrics } from './metrics.js';
 
@@ -29,7 +33,18 @@ export interface AdminHandlerOptions {
   basePath?: string;
   /** Allow requests without a token (only for a private, unpublished port). */
   allowAnonymous?: boolean;
+  /** Optional second token that may only read the JSON API (GET /api/*), e.g. for the fleet hub. */
+  readToken?: string;
+  /** Extra fields for GET /api/health (disk, storage, retention…), supplied by the host. */
+  health?: () => Record<string, unknown> | Promise<Record<string, unknown>>;
 }
+
+/** Longest a change-feed request may wait for new data. */
+const MAX_WAIT_MS = 30_000;
+const POLL_MS = 1_000;
+const startedAt = Date.now();
+
+const sleep = (ms: number) => new Promise((ok) => setTimeout(ok, ms));
 
 const MAX_LOOKUP_BODY = 256 * 1024;
 
@@ -93,10 +108,18 @@ export function createAdminHandler(trap: AgentTrap, opts: AdminHandlerOptions = 
       path = path.slice(base.length);
     }
     if (path === '/healthz') return respond(200, { ok: true });
-    if (!authorized(request.headers.get('authorization'), opts.token, opts.allowAnonymous))
-      return respond(401, { error: 'unauthorized' }, undefined, {
-        'www-authenticate': 'Basic realm="Restricted", charset="UTF-8"',
-      });
+    const auth = request.headers.get('authorization');
+    if (!authorized(auth, opts.token, opts.allowAnonymous)) {
+      const reader =
+        !!opts.readToken &&
+        authorized(auth, opts.readToken) &&
+        request.method === 'GET' &&
+        path.startsWith('/api/');
+      if (!reader)
+        return respond(401, { error: 'unauthorized' }, undefined, {
+          'www-authenticate': 'Basic realm="Restricted", charset="UTF-8"',
+        });
+    }
 
     if (
       dashboard &&
@@ -177,11 +200,56 @@ export function createAdminHandler(trap: AgentTrap, opts: AdminHandlerOptions = 
           .slice(offset, offset + limit),
       );
     }
+    if (path === '/api/health') {
+      const storage = trap.storage;
+      return respond(200, {
+        version: VERSION,
+        now: Date.now(),
+        uptimeSec: Math.round((Date.now() - startedAt) / 1000),
+        changeFeed: typeof storage.listChanges === 'function',
+        ...(opts.health ? await opts.health() : {}),
+      });
+    }
+    if (path === '/api/changes') {
+      const storage = trap.storage;
+      if (!storage.listChanges)
+        return respond(501, { error: 'this storage backend has no change feed' });
+      const after = Math.max(0, Math.floor(Number(url.searchParams.get('after') ?? 0)) || 0);
+      const limit = Math.min(
+        Math.max(Number(url.searchParams.get('limit') ?? 200) || 200, 1),
+        1000,
+      );
+      const wait = Math.min(
+        Math.max(Number(url.searchParams.get('wait') ?? 0) || 0, 0) * 1000,
+        MAX_WAIT_MS,
+      );
+      const until = Date.now() + wait;
+      let page = await storage.listChanges(after, limit);
+      // Long-poll: hold the request until something changes or the wait runs out.
+      while (!page.changes.length && Date.now() < until && !request.signal?.aborted) {
+        await sleep(Math.min(POLL_MS, until - Date.now()));
+        page = await storage.listChanges(after, limit);
+      }
+      return respond(200, page);
+    }
     const m = /^\/api\/sessions\/([\w-]{1,64})$/.exec(path);
     if (m) {
       const session = await trap.getSession(m[1]!);
       if (!session) return respond(404, { error: 'not found' });
-      return respond(200, { session, canaries: await trap.storage.listCanaries(session.id) });
+      // The log keeps the newest entries only: number them from the session's total.
+      const firstIndex = session.requestCount - session.requests.length;
+      const after = url.searchParams.get('requestsAfter');
+      let requestsOffset = firstIndex;
+      if (after !== null) {
+        const n = Math.max(0, Math.floor(Number(after)) || 0);
+        requestsOffset = Math.max(n, firstIndex);
+        session.requests = session.requests.slice(requestsOffset - firstIndex);
+      }
+      return respond(200, {
+        session,
+        requestsOffset,
+        canaries: await trap.storage.listCanaries(session.id),
+      });
     }
     if (path === '/canary/check') {
       const text =

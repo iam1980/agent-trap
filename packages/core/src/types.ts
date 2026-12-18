@@ -204,6 +204,22 @@ export interface SessionSummary {
   tokens?: number;
 }
 
+/** A session as the change feed reports it: its summary plus the store revision of its last write. */
+export interface SessionChange extends SessionSummary {
+  rev: number;
+}
+
+/** One page of the change feed (`GET /api/changes`), read by the optional fleet hub. */
+export interface ChangeFeedPage {
+  /** Identifies this store; a new value means the store was reset, so readers start over at 0. */
+  epoch: string;
+  /** Pass back as `after` to continue. */
+  cursor: number;
+  changes: SessionChange[];
+  /** More changes are waiting beyond this page. */
+  more: boolean;
+}
+
 export type TrapEventType =
   'session.new' | 'request' | 'canary.issued' | 'canary.reuse' | 'capture' | 'alert';
 

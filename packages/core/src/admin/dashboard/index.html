@@ -8,19 +8,57 @@
     <link rel="stylesheet" href="dashboard.css" />
   </head>
   <body>
-    <header>
-      <a class="brand" href="#/">agent-trap</a>
-      <div id="stats"></div>
-      <form id="lookup" role="search">
-        <input
-          id="lookup-text"
-          placeholder="Paste a token or text to trace canaries"
-          aria-label="Canary lookup"
-        />
-        <button type="submit">Look up</button>
-      </form>
-    </header>
-    <main id="main"></main>
+    <div id="banner" class="banner" role="status" hidden></div>
+    <div class="shell">
+      <nav class="side" aria-label="Dashboard">
+        <a class="brand" href="#/">
+          <svg
+            width="24"
+            height="24"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.6"
+            aria-hidden="true"
+          >
+            <path d="M12 2 21 7v10l-9 5-9-5V7z" />
+            <path d="M12 7 16.5 9.5v5L12 17l-4.5-2.5v-5z" />
+            <circle cx="12" cy="12" r="1.2" fill="currentColor" />
+          </svg>
+          AGENT-TRAP
+        </a>
+        <a class="nav-link" id="nav-overview" href="#/">
+          <svg
+            width="18"
+            height="18"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.6"
+            aria-hidden="true"
+          >
+            <path d="M3 11 12 4l9 7v9H3z" />
+            <path d="M9 20v-6h6v6" />
+          </svg>
+          Visitors
+        </a>
+        <form id="lookup" class="lookup" role="search">
+          <label for="lookup-text">Trace a canary</label>
+          <textarea
+            id="lookup-text"
+            rows="3"
+            placeholder="Paste a token or any text"
+            aria-label="Canary lookup"
+          ></textarea>
+          <button type="submit">Look up</button>
+        </form>
+        <div class="side-foot">
+          <div id="stats" class="side-card"></div>
+          <div id="trap-info" class="side-trap"></div>
+        </div>
+      </nav>
+      <main id="main"></main>
+    </div>
     <script src="dashboard.js"></script>
   </body>
 </html>

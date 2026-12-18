@@ -87,6 +87,24 @@ Mount `agent-trap.config.yaml` at `/app/agent-trap.config.yaml` (sample:
 - **9090**: admin API (`/healthz`, `/metrics`, `/api/sessions`, `/canary/check`). Keep it private
   and set `AGENT_TRAP_ADMIN_TOKEN`.
 
+### Fleet hub API (optional)
+
+Each trap works on its own. For a central view of several traps, the admin port also serves a
+read-only API:
+
+- `GET /api/health`: version, uptime, storage, retention, and disk (`totalBytes`, `freeBytes`,
+  `freePct`) for the data volume.
+- `GET /api/changes?after=<cursor>&limit=200&wait=25`: sessions written after `cursor`, oldest
+  first, as `{epoch, cursor, changes, more}`. Keep the returned `cursor` and pass it back. With
+  `wait`, the request is held for up to 25 s (30 s at most) until something changes. If `epoch`
+  differs from the last one you saw, the store was reset: start again from `after=0`.
+- `GET /api/sessions/<id>?requestsAfter=<n>`: the session with only its requests after number
+  `n`. `requestsOffset` in the reply is the number of the first one returned.
+
+These accept the admin token or the separate **hub token** (`/data/hub-token`, or set
+`AGENT_TRAP_HUB_TOKEN`). The hub token can only `GET /api/*`: no dashboard, metrics or canary
+lookups. The change feed needs SQLite storage, the default in the container.
+
 ## Client IPs
 
 agent-trap only trusts `X-Forwarded-For` / `X-Real-IP` / `X-TLS-*` headers when the direct peer is

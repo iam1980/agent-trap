@@ -38,7 +38,8 @@ export {
 export type { RouteCollision } from './routes.js';
 export { scoreSession, timingRhythm, median, coefficientOfVariation } from './scoring.js';
 export type { Rhythm } from './scoring.js';
-export { MemoryStorage, summarize } from './storage.js';
+export { MemoryStorage, summarize, newEpoch } from './storage.js';
+export { VERSION } from './version.js';
 export type { TrapStorage } from './storage.js';
 export { PERSONA_DEFS, COMMON_ENTRY_PATHS } from './personas/index.js';
 export type { Persona } from './personas/index.js';
@@ -55,7 +56,8 @@ export {
 } from './profile.js';
 export type { ProbeCandidate } from './profile.js';
 export { hmacHex } from './canary.js';
-export { SqliteStorage, loadPersistedState, nodeBuiltin } from './node.js';
+export { SqliteStorage, loadPersistedState, nodeBuiltin, diskUsage } from './node.js';
+export type { DiskUsage } from './node.js';
 export type { PersistedState } from './node.js';
 export { createAdminHandler, authorized, defaultDashboardPath } from './admin/handler.js';
 export type { AdminHandler, AdminHandlerOptions } from './admin/handler.js';

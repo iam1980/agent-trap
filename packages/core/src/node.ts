@@ -5,8 +5,14 @@
  * imported statically, so bundles for Workers / Edge stay clean: there these
  * helpers simply report that persistence is unavailable.
  */
-import { summarize, type TrapStorage } from './storage.js';
-import type { CanaryRecord, SessionRecord, SessionSummary } from './types.js';
+import { newEpoch, summarize, type TrapStorage } from './storage.js';
+import type {
+  CanaryRecord,
+  ChangeFeedPage,
+  SessionChange,
+  SessionRecord,
+  SessionSummary,
+} from './types.js';
 
 // --- minimal structural types for the built-ins we use ----------------------
 
@@ -18,6 +24,7 @@ interface FsLike {
   chmodSync(p: string, mode: number): void;
   closeSync(fd: number): void;
   openSync(p: string, flags: string, mode?: number): number;
+  statfsSync?(p: string): { bsize: number; blocks: number; bavail: number };
 }
 interface PathLike {
   join(...p: string[]): string;
@@ -71,12 +78,17 @@ CREATE TABLE IF NOT EXISTS canaries (
 );
 CREATE INDEX IF NOT EXISTS canaries_session ON canaries(session_id);
 CREATE INDEX IF NOT EXISTS canaries_issued ON canaries(issued_at);
+CREATE TABLE IF NOT EXISTS meta (
+  k TEXT PRIMARY KEY,
+  v
+);
 `;
 
 /** SQLite storage on Node's built-in `node:sqlite` (Node ≥ 22.13): no native addon. */
 export class SqliteStorage implements TrapStorage {
   private readonly db: SqlDb;
   private readonly st: Record<string, Stmt>;
+  private readonly epoch: string;
 
   constructor(path: string) {
     const sqlite = nodeBuiltin<SqliteModule>('node:sqlite');
@@ -95,12 +107,18 @@ export class SqliteStorage implements TrapStorage {
       'PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;',
     );
     this.db.exec(SCHEMA);
+    this.migrate();
+    this.epoch = (this.db.prepare("SELECT v FROM meta WHERE k = 'epoch'").get() as { v: string }).v;
     this.st = {
       getSession: this.db.prepare('SELECT data FROM sessions WHERE id = ?'),
       putSession: this.db.prepare(
-        'INSERT INTO sessions (id, tag, last_seen, score, data) VALUES (?, ?, ?, ?, ?) ' +
-          'ON CONFLICT(id) DO UPDATE SET tag = excluded.tag, last_seen = excluded.last_seen, score = excluded.score, data = excluded.data',
+        'INSERT INTO sessions (id, tag, last_seen, score, data, rev) VALUES (?, ?, ?, ?, ?, ?) ' +
+          'ON CONFLICT(id) DO UPDATE SET tag = excluded.tag, last_seen = excluded.last_seen, score = excluded.score, data = excluded.data, rev = excluded.rev',
       ),
+      nextRev: this.db.prepare(
+        "UPDATE meta SET v = CAST(v AS INTEGER) + 1 WHERE k = 'rev' RETURNING v",
+      ),
+      changes: this.db.prepare('SELECT rev, data FROM sessions WHERE rev > ? ORDER BY rev LIMIT ?'),
       byTag: this.db.prepare(
         'SELECT id FROM sessions WHERE tag = ? ORDER BY last_seen DESC LIMIT 1',
       ),
@@ -124,8 +142,52 @@ export class SqliteStorage implements TrapStorage {
     return row ? (JSON.parse(row.data) as SessionRecord) : undefined;
   }
 
+  /** Add what newer versions need to a database made by an older one. */
+  private migrate(): void {
+    const cols = this.db.prepare('PRAGMA table_info(sessions)').all() as { name: string }[];
+    if (!cols.some((c) => c.name === 'rev')) {
+      this.db.exec(
+        'ALTER TABLE sessions ADD COLUMN rev INTEGER NOT NULL DEFAULT 0; UPDATE sessions SET rev = rowid;',
+      );
+    }
+    this.db.exec('CREATE INDEX IF NOT EXISTS sessions_rev ON sessions(rev);');
+    this.db.prepare("INSERT OR IGNORE INTO meta (k, v) VALUES ('epoch', ?)").run(newEpoch());
+    this.db.exec(
+      "INSERT OR IGNORE INTO meta (k, v) VALUES ('rev', (SELECT COALESCE(MAX(rev), 0) FROM sessions));",
+    );
+  }
+
   async putSession(s: SessionRecord): Promise<void> {
-    this.st.putSession!.run(s.id, s.tag, s.lastSeenAt, s.score.value, JSON.stringify(s));
+    // One transaction, so the revision order is the commit order even with
+    // several processes on the same file.
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const rev = Number((this.st.nextRev!.get() as { v: number }).v);
+      this.st.putSession!.run(s.id, s.tag, s.lastSeenAt, s.score.value, JSON.stringify(s), rev);
+      this.db.exec('COMMIT');
+    } catch (e) {
+      this.db.exec('ROLLBACK');
+      throw e;
+    }
+  }
+
+  async listChanges(after: number, limit: number): Promise<ChangeFeedPage> {
+    const n = Math.min(Math.max(1, Math.floor(limit)), 1000);
+    const rows = this.st.changes!.all(Math.max(0, after), n + 1) as {
+      rev: number;
+      data: string;
+    }[];
+    const page = rows.slice(0, n);
+    const changes: SessionChange[] = page.map((r) => ({
+      ...summarize(JSON.parse(r.data) as SessionRecord),
+      rev: Number(r.rev),
+    }));
+    return {
+      epoch: this.epoch,
+      cursor: changes.length ? changes[changes.length - 1]!.rev : Math.max(after, 0),
+      changes,
+      more: rows.length > n,
+    };
   }
 
   async findSessionByTag(tag: string): Promise<string | undefined> {
@@ -182,6 +244,29 @@ export class SqliteStorage implements TrapStorage {
   }
 }
 
+// --- disk -------------------------------------------------------------------------
+
+export interface DiskUsage {
+  totalBytes: number;
+  freeBytes: number;
+  /** Free space as a whole percentage of the filesystem. */
+  freePct: number;
+}
+
+/** Size and free space of the filesystem holding `path`, or undefined where it cannot be read. */
+export function diskUsage(path: string): DiskUsage | undefined {
+  const fs = nodeBuiltin<FsLike>('node:fs');
+  try {
+    const s = fs?.statfsSync?.(path);
+    if (!s || !s.blocks) return undefined;
+    const totalBytes = s.blocks * s.bsize;
+    const freeBytes = s.bavail * s.bsize;
+    return { totalBytes, freeBytes, freePct: Math.round((freeBytes / totalBytes) * 100) };
+  } catch {
+    return undefined;
+  }
+}
+
 // --- persisted secrets ------------------------------------------------------------
 
 export interface PersistedState {
@@ -189,13 +274,16 @@ export interface PersistedState {
   dir?: string;
   secret?: string;
   adminToken?: string;
+  /** Read-only API token for the optional fleet hub. */
+  hubToken?: string;
   storage?: SqliteStorage;
   /** Values created on this start (first run), e.g. to print the admin token once. */
-  created: ('secret' | 'adminToken')[];
+  created: ('secret' | 'adminToken' | 'hubToken')[];
 }
 
 /**
- * Read or create `<dir>/secret`, `<dir>/admin-token` and `<dir>/agent-trap.db`.
+ * Read or create `<dir>/secret`, `<dir>/admin-token`, `<dir>/hub-token` (read-only
+ * API access for the optional fleet hub) and `<dir>/agent-trap.db`.
  * Everything is owner-only; the directory gets a `.gitignore` so it is never
  * committed by accident. Any part that cannot be created is left undefined.
  */
@@ -218,7 +306,7 @@ export function loadPersistedState(dir: string, want: { storage?: boolean } = {}
   const value = (
     file: string,
     make: () => string,
-    kind: 'secret' | 'adminToken',
+    kind: 'secret' | 'adminToken' | 'hubToken',
   ): string | undefined => {
     const p = path.join(abs, file);
     try {
@@ -242,6 +330,8 @@ export function loadPersistedState(dir: string, want: { storage?: boolean } = {}
     'adminToken',
   );
   if (token) state.adminToken = token;
+  const hub = value('hub-token', () => crypto.randomBytes(24).toString('base64url'), 'hubToken');
+  if (hub) state.hubToken = hub;
   if (want.storage) {
     try {
       state.storage = new SqliteStorage(path.join(abs, 'agent-trap.db'));

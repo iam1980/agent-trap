@@ -1,6 +1,6 @@
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -33,7 +33,7 @@ async function start(env: Record<string, string> = {}, server: Record<string, un
   });
   const r = await startServer(cfg, { log: () => undefined });
   running.push(r);
-  return { base: `http://127.0.0.1:${r.port}`, admin: `http://127.0.0.1:${r.adminPort}` };
+  return { base: `http://127.0.0.1:${r.port}`, admin: `http://127.0.0.1:${r.adminPort}`, dataDir };
 }
 
 const basic = (pw: string) => ({
@@ -91,6 +91,73 @@ describe('dashboard', () => {
     expect(authorized('Token t0k', 't0k')).toBe(false);
     expect(authorized(undefined, undefined)).toBe(false); // no token: closed by default
     expect(authorized(undefined, undefined, true)).toBe(true); // only when explicitly anonymous
+  });
+});
+
+describe('fleet hub API', () => {
+  type Page = {
+    epoch: string;
+    cursor: number;
+    more: boolean;
+    changes: { id: string; rev: number; requestCount: number }[];
+  };
+
+  async function hubSetup() {
+    const s = await start({}, { storage: { type: 'sqlite' } });
+    const hub = {
+      authorization: `Bearer ${readFileSync(join(s.dataDir, 'hub-token'), 'utf8').trim()}`,
+    };
+    const get = (path: string) => fetch(`${s.admin}${path}`, { headers: hub });
+    return { ...s, hub, get };
+  }
+
+  it('the read-only hub token reads the JSON API and nothing else', async () => {
+    const { admin, hub, get } = await hubSetup();
+    expect((await get('/api/health')).status).toBe(200);
+    expect((await get('/api/stats')).status).toBe(200);
+    expect((await get('/api/changes')).status).toBe(200);
+    expect((await get('/')).status).toBe(401);
+    expect((await get('/metrics')).status).toBe(401);
+    expect((await get('/canary/check?token=x')).status).toBe(401);
+    expect((await fetch(`${admin}/api/stats`, { method: 'POST', headers: hub })).status).toBe(401);
+  });
+
+  it('health reports version, storage and free disk', async () => {
+    const { get } = await hubSetup();
+    const h = (await (await get('/api/health')).json()) as Record<string, unknown>;
+    expect(h).toMatchObject({ storage: 'sqlite', changeFeed: true, retentionDays: 30 });
+    expect(h.version).toMatch(/^\d+\.\d+\.\d+/);
+    const disk = h.disk as { totalBytes: number; freeBytes: number; freePct: number };
+    expect(disk.totalBytes).toBeGreaterThan(disk.freeBytes);
+    expect(disk.freePct).toBeGreaterThanOrEqual(0);
+    expect(disk.freePct).toBeLessThanOrEqual(100);
+  });
+
+  it('change feed pages by cursor and long-polls until something happens', async () => {
+    const { base, get } = await hubSetup();
+    await fetch(`${base}/.env`);
+    const first = (await (await get('/api/changes?after=0')).json()) as Page;
+    expect(first.changes).toHaveLength(1);
+    const id = first.changes[0]!.id;
+
+    const t0 = Date.now();
+    const waiting = get(`/api/changes?after=${first.cursor}&wait=10`);
+    await new Promise((ok) => setTimeout(ok, 300));
+    await fetch(`${base}/.git/config`); // same visitor: same session, new revision
+    const next = (await (await waiting).json()) as Page;
+    expect(Date.now() - t0).toBeLessThan(5_000);
+    expect(next.changes.map((c) => c.id)).toEqual([id]);
+    expect(next.changes[0]!.rev).toBeGreaterThan(first.cursor);
+    expect(next.epoch).toBe(first.epoch);
+
+    // Only the requests the hub has not seen yet.
+    const detail = (await (await get(`/api/sessions/${id}?requestsAfter=1`)).json()) as {
+      requestsOffset: number;
+      session: { requestCount: number; requests: { path: string }[] };
+    };
+    expect(detail.session.requestCount).toBe(2);
+    expect(detail.requestsOffset).toBe(1);
+    expect(detail.session.requests.map((r) => r.path)).toEqual(['/.git/config']);
   });
 });
 

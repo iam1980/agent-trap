@@ -3,7 +3,13 @@
  * metrics), served over node:http.
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { authorized, createAdminHandler, type AgentTrap, type Metrics } from '@agent-trap/core';
+import {
+  authorized,
+  createAdminHandler,
+  type AdminHandlerOptions,
+  type AgentTrap,
+  type Metrics,
+} from '@agent-trap/core';
 
 export { authorized };
 
@@ -22,11 +28,13 @@ export function adminHandler(
   trap: AgentTrap,
   metrics: Metrics,
   token: string | undefined,
-  opts: { dashboard?: boolean } = {},
+  opts: Pick<AdminHandlerOptions, 'dashboard' | 'readToken' | 'health'> = {},
 ) {
   const handle = createAdminHandler(trap, {
     metrics,
     dashboard: opts.dashboard ?? true,
+    ...(opts.readToken ? { readToken: opts.readToken } : {}),
+    ...(opts.health ? { health: opts.health } : {}),
     // The admin port is private: without any token (data dir not writable) it stays usable.
     ...(token ? { token } : { allowAnonymous: true }),
   });
