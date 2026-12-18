@@ -1,6 +1,6 @@
 {
   "name": "@agent-trap/next",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "agent-trap for Next.js (proxy.ts / middleware.ts), plus Redis REST storage for serverless.",
   "license": "Apache-2.0",
   "author": "agent-trap contributors",

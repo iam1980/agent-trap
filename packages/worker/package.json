@@ -1,6 +1,6 @@
 {
   "name": "@agent-trap/worker",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "agent-trap for Cloudflare Workers and any fetch-handler runtime (Deno, Bun, Lambda@Edge).",
   "license": "Apache-2.0",
   "author": "agent-trap contributors",
