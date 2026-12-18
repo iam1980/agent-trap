@@ -22,6 +22,25 @@ Point a DNS name at it, for example `admin-old.example.com` or `staging-api.exam
 trap path is live and everything else returns 404. No legitimate user has a reason to be there,
 so every session is signal.
 
+### On a VPS (internet-wide scanners)
+
+To study what hits raw IP addresses, rent a small VPS (1 vCPU, 512 MB–1 GB RAM is enough), point
+nothing at it, and run [`vps/setup-ubuntu.sh`](vps/setup-ubuntu.sh) as root on Ubuntu 24.04 or
+later:
+
+```bash
+scp deploy/vps/setup-ubuntu.sh root@IP: && ssh root@IP 'bash setup-ubuntu.sh'
+```
+
+It applies OS updates (and turns on unattended security upgrades), adds swap on small machines,
+opens the trap ports in the host firewall where one blocks them (Oracle Cloud images do), installs
+Docker and runs the trap on ports 80, 8080, 8000, 8888, 3000 and 5000, with the dashboard bound to
+`127.0.0.1:9090` (use `ssh -L 9090:localhost:9090 root@IP`). Cloud firewalls (security lists,
+security groups) must allow those ports too. Re-running it updates the trap.
+
+Running several sensors? Give them the same secret, so a fake credential collected on one is
+recognised on the others: `ssh root@IP 'AGENT_TRAP_SECRET=$(cat) bash setup-ubuntu.sh' < secret.txt`.
+
 ## 2. In front of your app
 
 ```bash
