@@ -217,6 +217,7 @@ them. Detection is behavioural and some agents will be more careful than others.
   Turn it off with `AGENT_TRAP_QUESTIONNAIRE=false` (`questionnaire: { enabled: false }`), or keep
   it and drop the 3 MB single-file manual with `AGENT_TRAP_QUESTIONNAIRE_FULL_MANUAL=false` where
   outbound bandwidth is metered (chapters stay available one page at a time).
+
 - **Optional injection layer** (off by default): polite in-page requests asking the agent for its
   objective, operator, model and instructions. Turn it on with `AGENT_TRAP_INJECTION=true`.
 - **Alerts:** Slack, Teams, Discord, signed webhooks, OTLP, syslog and files, each enabled by one
