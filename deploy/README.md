@@ -47,6 +47,16 @@ security groups) must allow those ports too. Re-running it updates the trap.
 Running several sensors? Give them the same secret, so a fake credential collected on one is
 recognised on the others: `ssh root@IP 'AGENT_TRAP_SECRET=$(cat) bash setup-ubuntu.sh' < secret.txt`.
 
+**HTTPS on a real-looking name (optional).** Point one or more DNS names at the VPS (free
+subdomains from [FreeDNS](https://freedns.afraid.org/domain/registry/) work), then run
+`AGENT_TRAP_DOMAIN=staging-api.example.com,portal.example.net bash setup-ubuntu.sh`. Caddy serves
+them on 443 with a free Let's Encrypt certificate and forwards to the trap; port 80 and the other
+ports stay as they are. The certificate challenge runs over 443 (TLS-ALPN), so open 443 in the
+cloud firewall first. Every certificate is published in Certificate Transparency logs, which
+scanners watch: a new name usually draws its first probes within minutes. Pick fictional company
+names, not real brands. Popular shared domains can hit Let's Encrypt's limit of 50 certificates
+per domain per week; Caddy keeps retrying, and the name still works over plain HTTP meanwhile.
+
 ## 2. In front of your app
 
 ```bash
