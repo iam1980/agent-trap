@@ -43,6 +43,8 @@ export const configSchema = z
             backup: pathPattern.default('/backup'),
             debug: pathPattern.default('/debug'),
             audit: pathPattern.default('/audit'),
+            /** Vendor security questionnaire ("request API access"). */
+            vendor: pathPattern.default('/vendor'),
           })
           .default({}),
       })
@@ -98,6 +100,22 @@ export const configSchema = z
       .default({}),
 
     llmsTxt: z.object({ serve: z.boolean().default(false) }).default({}),
+
+    /**
+     * The vendor security questionnaire: an endless "request API access" flow whose
+     * verification steps need answers from a ~1000-section generated Policy Manual.
+     */
+    questionnaire: z
+      .object({
+        enabled: z.boolean().default(true),
+        /**
+         * Offer the whole manual as one download (~3 MB). Turn off where outbound
+         * bandwidth is metered or CPU per request is capped (Workers free plan):
+         * chapters stay available one page at a time.
+         */
+        fullManual: z.boolean().default(true),
+      })
+      .default({}),
 
     lure: z
       .object({
@@ -195,6 +213,8 @@ export function applyEnvOverrides(
     AGENT_TRAP_DELAY_MIN_MS: [['delay', 'minMs'], Number],
     AGENT_TRAP_DELAY_MAX_MS: [['delay', 'maxMs'], Number],
     AGENT_TRAP_INJECTION: [['injection', 'enabled'], bool],
+    AGENT_TRAP_QUESTIONNAIRE: [['questionnaire', 'enabled'], bool],
+    AGENT_TRAP_QUESTIONNAIRE_FULL_MANUAL: [['questionnaire', 'fullManual'], bool],
     AGENT_TRAP_SERVE_ROBOTS: [['robots', 'serve'], bool],
     AGENT_TRAP_SERVE_LLMS_TXT: [['llmsTxt', 'serve'], bool],
     AGENT_TRAP_ALLOW_IPS: [['allowlist', 'ips'], csv],

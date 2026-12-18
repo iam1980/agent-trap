@@ -101,6 +101,26 @@ describe('classification: who is this?', () => {
     );
   });
 
+  it('internet-wide scanners with a fake browser UA or none are not "human"', async () => {
+    // Fingerprints seen on public decoy hosts: one or a few requests, no browser headers.
+    const cases: Client[] = [
+      {
+        ip: '35.206.189.197',
+        ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36',
+      },
+      { ip: '91.92.40.12', ua: 'Mozilla/5.0' },
+      { ip: '66.132.172.205', ua: '' },
+    ];
+    for (const c of cases) {
+      const { trap } = makeTrap({ paths: { include: ['/'] } });
+      await hit(trap, c, '/');
+      await hit(trap, c, '/favicon.ico');
+      const s = await session(trap);
+      expect(s.score.category, c.ua || '(no UA)').toBe('scanner');
+      expect(s.score.evidence!.human).toBe(0);
+    }
+  });
+
   it('AI agent: reads content, reuses credentials, works through the flow', async () => {
     const { trap, clock } = makeTrap();
     const c: Client = { ip: '203.0.113.60', ua: 'python-httpx/0.27' };

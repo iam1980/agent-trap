@@ -4,6 +4,7 @@ import { routePage } from '../src/maze.js';
 import type { PageContext } from '../src/pages/context.js';
 import { PERSONA_DEFS } from '../src/personas/index.js';
 import { pageRng } from '../src/prng.js';
+import { freshProgress } from '../src/pages/vendor.js';
 
 const cfg = parseConfig({ secret: 'p'.repeat(16) });
 
@@ -29,6 +30,7 @@ function ctx(seed: string, path: string, query = ''): PageContext {
     issue: (k, l) => `tok-${k}-${l ?? ''}`,
     marker: (k, l) => `m${k}${l ?? ''}`.replace(/\W/g, '').toLowerCase(),
     injection: () => '',
+    vendor: freshProgress(),
   };
 }
 

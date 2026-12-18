@@ -116,6 +116,32 @@ export interface SessionSignals {
   misses?: number;
   /** Requests carrying an identity issued to another session. */
   linkedSessions: string[];
+  /** Vendor security questionnaire progress. */
+  vendor?: VendorProgress;
+  /** Response body characters served (≈ tokens × 4): what the visitor had to read. */
+  charsServed?: number;
+}
+
+/** Progress through the endless vendor security questionnaire. */
+export interface VendorProgress {
+  /** Step being answered (1-based). */
+  step: number;
+  /** Which verification item is shown for this step (changes after a wrong answer). */
+  attempt: number;
+  /** Wrong answers on the current step. */
+  wrong: number;
+  /** Step that last received a (balanced, spurious) rejection: never twice in a row. */
+  lastRejected?: number;
+  /** Correct answers in total. */
+  correct: number;
+  /** Correct answers sent soon after the question was served (too fast for a person). */
+  fastCorrect: number;
+  /** Rewards (canary credentials) handed out. */
+  milestones: number;
+  /** Policy Manual pages served. */
+  policyPages: number;
+  /** Steps approved "with remarks" after repeated wrong answers. */
+  remarks: number;
 }
 
 export interface SessionRecord {
@@ -174,6 +200,8 @@ export interface SessionSummary {
   category: Category;
   confidence: 'low' | 'medium' | 'high';
   tool?: string;
+  /** Estimated tokens the visitor was made to read (characters served / 4). */
+  tokens?: number;
 }
 
 export type TrapEventType =

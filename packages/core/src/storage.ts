@@ -34,6 +34,7 @@ export function summarize(s: SessionRecord): SessionSummary {
     category: s.score.category ?? 'unclassified',
     confidence: s.score.confidence ?? 'low',
     ...(s.score.tool ? { tool: s.score.tool } : {}),
+    ...(s.signals?.charsServed ? { tokens: Math.round(s.signals.charsServed / 4) } : {}),
   };
 }
 

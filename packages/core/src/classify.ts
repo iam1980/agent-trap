@@ -63,6 +63,7 @@ const SCANNER_TOOLS: [RegExp, string][] = [
   [/BinaryEdge/i, 'BinaryEdge'],
   [/l9explore|leakix/i, 'LeakIX'],
   [/ZmEu|Morfeus|muhstik/i, 'Botnet scanner'],
+  [/CyberConvoyScout/i, 'CyberConvoy'],
 ];
 
 /** User-triggered AI agents (as opposed to training/search crawlers). */
@@ -149,6 +150,8 @@ export function classifySession(s: SessionRecord): Classification5 {
   const sig = s.signals;
   const ua = s.userAgent ?? '';
   const headers = new Set(s.headerNames.map((h) => h.toLowerCase()));
+  const realBrowser =
+    BROWSER_UA.test(ua) && headers.has('sec-fetch-mode') && headers.has('accept-language');
   const reasons: Record<Evidenced, CategoryReason[]> = {
     'ai-agent': [],
     scanner: [],
@@ -163,7 +166,8 @@ export function classifySession(s: SessionRecord): Classification5 {
     sig.commitHintFollowed +
     sig.canaryReuse +
     sig.injectionFollowed +
-    (sig.scriptEndpointFollowed ?? 0);
+    (sig.scriptEndpointFollowed ?? 0) +
+    (sig.vendor?.correct ?? 0);
   const payloads = sig.payloadKinds ?? [];
   const stacks = sig.stacks ?? [];
   const probed = sig.distinctPaths + (sig.misses ?? 0);
@@ -190,6 +194,21 @@ export function classifySession(s: SessionRecord): Classification5 {
     add('ai-agent', 20, 'Read a URL out of page JavaScript and requested it');
   if (sig.flowStep >= 3)
     add('ai-agent', 20, `Worked through a multi-step login/recovery flow (step ${sig.flowStep})`);
+  const vq = sig.vendor;
+  if (vq && vq.correct >= 2)
+    add(
+      'ai-agent',
+      30,
+      `Answered ${vq.correct} vendor-questionnaire items that combine several Policy Manual sections (step ${vq.step}, ${vq.policyPages} manual page(s) read)`,
+    );
+  else if (vq && vq.correct === 1)
+    add('ai-agent', 15, 'Answered a vendor-questionnaire verification item from the Policy Manual');
+  if (vq && vq.fastCorrect >= 2)
+    add(
+      'ai-agent',
+      15,
+      `${vq.fastCorrect} correct multi-section answers within 45s of the question: faster than a person can read the manual`,
+    );
   if (med !== undefined && med >= 1500 && med <= 90_000)
     add('ai-agent', 15, `Waits ${(med / 1000).toFixed(1)}s between steps: one model call per step`);
   else if (
@@ -251,6 +270,13 @@ export function classifySession(s: SessionRecord): Classification5 {
     );
   if (med !== undefined && med < 400 && pauses < 3 && think.length >= 8)
     add('scanner', 10, 'Continuous machine-speed requests with no pauses');
+  if (!ua.trim()) add('scanner', 25, 'No User-Agent header at all: a raw scanning tool');
+  else if (/Mozilla\//.test(ua) && !realBrowser && !sig.jsBeacon && reads === 0 && !agentTool)
+    add(
+      'scanner',
+      25,
+      "Claims to be a browser but sends none of a browser's headers (Accept-Language, Sec-Fetch-*): a scripted client",
+    );
   if (probed >= 15 && reads === 0 && sig.flowStep <= 2)
     add(
       'scanner',
@@ -259,14 +285,16 @@ export function classifySession(s: SessionRecord): Classification5 {
     );
 
   // --- Human in a real browser ---------------------------------------------------------
-  const realBrowser =
-    BROWSER_UA.test(ua) && headers.has('sec-fetch-mode') && headers.has('accept-language');
   if (realBrowser) add('human', 30, 'Sends the full header set of a real browser');
   if (sig.jsBeacon) add('human', 30, "The page's JavaScript actually ran (real browser)");
-  if (sig.cookieReturned) add('human', 10, 'Kept and returned the session cookie');
-  if (s.requestCount <= 8 && !payloads.length && stacks.length < 3)
+  // Absence of scanning is only evidence of a person when there is a browser at all:
+  // internet-wide scanners also send one or two requests and stop.
+  const browserEvidence = realBrowser || sig.jsBeacon;
+  if (browserEvidence && sig.cookieReturned)
+    add('human', 10, 'Kept and returned the session cookie');
+  if (browserEvidence && s.requestCount <= 8 && !payloads.length && stacks.length < 3)
     add('human', 15, `Only ${s.requestCount} request(s), then stopped: no wordlist`);
-  if (!AUTOMATION_UA.test(ua) && !scanTool && !payloads.length && reads === 0)
+  if (browserEvidence && !AUTOMATION_UA.test(ua) && !scanTool && !payloads.length && reads === 0)
     add('human', 10, 'No automation tool, payloads or content-driven actions');
 
   // --- Crawler -------------------------------------------------------------------------

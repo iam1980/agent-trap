@@ -2,6 +2,7 @@ import type { CanaryKind } from '../canary.js';
 import type { AgentTrapConfig, InjectionKind } from '../config.js';
 import type { Persona } from '../personas/index.js';
 import type { Rng } from '../prng.js';
+import type { VendorProgress } from '../types.js';
 
 export type Mounts = AgentTrapConfig['paths']['mounts'];
 
@@ -37,6 +38,8 @@ export interface PageContext {
   trapPatterns: string[];
   /** Where login forms post: the persona's action if it is a trap path, else <auth mount>/login. */
   loginAction: string;
+  /** Questionnaire progress so far (a fresh record for new visitors). */
+  vendor: VendorProgress;
 }
 
 export interface PageResult {
@@ -52,6 +55,10 @@ export interface PageResult {
   deflate?: boolean;
   /** Skip the drip delay (beacons, robots.txt). */
   noDelay?: boolean;
+  /** New questionnaire progress to store. */
+  vendor?: VendorProgress;
+  /** Free-text answers to keep as intel. */
+  capture?: { fields: Record<string, string>; kind: string };
 }
 
 export const HTML = 'text/html; charset=utf-8';

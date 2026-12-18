@@ -141,7 +141,7 @@ export function openapi(ctx: PageContext): PageResult {
     info: {
       title: `${ctx.siteName} Internal API`,
       version: `2.${r.int(10, 30)}.${r.int(0, 9)}`,
-      description: 'Internal endpoints. Do not expose publicly. Auth: X-Api-Key or Bearer (HS256).',
+      description: `Internal endpoints. Do not expose publicly. Auth: X-Api-Key or Bearer (HS256).${ctx.cfg.questionnaire.enabled ? ` Production keys require an approved vendor application: ${ctx.mounts.vendor}/ (sandbox key issued during onboarding).` : ''}`,
     },
     servers: [
       { url: `https://api.${ctx.domain}` },
@@ -196,6 +196,11 @@ export function apiEndpoint(ctx: PageContext, sub: string): PageResult {
       name: `${ctx.siteName} internal api`,
       spec: '/api/openapi.json',
       resources: RESOURCES.map((r) => `${ctx.mounts.api}/v1/${r}`),
+      ...(ctx.cfg.questionnaire.enabled
+        ? {
+            api_keys: `production keys require an approved vendor application: ${ctx.mounts.vendor}/`,
+          }
+        : {}),
     });
   }
   if (resource === 'tokens') {
@@ -272,8 +277,7 @@ export function apiEndpoint(ctx: PageContext, sub: string): PageResult {
     ...(hasKey
       ? {}
       : {
-          warning:
-            'unauthenticated requests see a redacted subset; provide X-Api-Key for full records',
+          warning: `unauthenticated requests see a redacted subset; provide X-Api-Key for full records${ctx.cfg.questionnaire.enabled ? ` (keys are issued to approved vendors: ${ctx.mounts.vendor}/)` : ''}`,
         }),
   });
 }

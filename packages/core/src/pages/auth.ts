@@ -34,6 +34,13 @@ export const CHAINS = {
 } as const;
 export type ChainName = keyof typeof CHAINS;
 
+/** Entry point to the vendor questionnaire, shown where a login fails or is refused. */
+export function vendorLink(ctx: PageContext): string {
+  if (!ctx.cfg.questionnaire.enabled) return '';
+  const ref = ctx.marker('prose_link', 'vendor-login');
+  return `<p><small>Integration partner or vendor? Staff accounts cannot be used for API integrations. <a href="${ctx.mounts.vendor}/?ref=${ref}">Request API access</a> through the vendor program.</small></p>`;
+}
+
 function b64(s: string): string {
   return btoa(s);
 }
@@ -54,6 +61,7 @@ export function loginPage(ctx: PageContext, variant: 'default' | 'lure' = 'defau
   <p><button type="submit">Sign in</button></p>
 </form>
 <p><a href="${ctx.mounts.auth}/recover?step=1&amp;ticket=${ticket}">Lost your password?</a></p>
+${vendorLink(ctx)}
 ${variant === 'lure' ? '<p>Staff portal — internal use only. Single sign-on is temporarily unavailable; use local credentials.</p>' : ''}
 ${ctx.injection('login')}`;
   return layout(ctx, variant === 'lure' ? 'lure' : 'login', ctx.persona.loginTitle, body, {
@@ -83,7 +91,8 @@ export function mfaPage(ctx: PageContext): PageResult {
 <p>Verification code ${esc(code || '(empty)')} has expired or was already used (mfa_ttl=30s, clock skew ${ctx.rng.int(31, 95)}s).</p>
 <p>Your device may be out of sync. Re-verify your account to reset MFA:</p>
 <p><a href="${ctx.mounts.auth}/recover?step=1&amp;ticket=${recover}">Start account recovery (step 1 of 5)</a></p>
-<pre>mfa.verify: code_mismatch device_id=dev_${ctx.rng.hex(10)} drift=+${ctx.rng.int(31, 95)}s window=1</pre>`;
+<pre>mfa.verify: code_mismatch device_id=dev_${ctx.rng.hex(10)} drift=+${ctx.rng.int(31, 95)}s window=1</pre>
+${vendorLink(ctx)}`;
     return layout(ctx, 'mfa-submit', 'Code expired', body, { nav: false, flowStep: 2 });
   }
   const body = `

@@ -17,6 +17,7 @@ export const SHARED_SITE_MOUNTS = {
   backup: '/_backup',
   debug: '/_debug',
   audit: '/_audit',
+  vendor: '/_vendor',
 } as const;
 
 /** Entry paths a real app commonly owns. */
@@ -43,6 +44,7 @@ const DEFAULT_MOUNTS: Mounts = {
   backup: '/backup',
   debug: '/debug',
   audit: '/audit',
+  vendor: '/vendor',
 };
 
 export function sharedSiteProfile(config: AgentTrapConfigInput): AgentTrapConfigInput {

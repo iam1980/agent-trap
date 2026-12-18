@@ -9,6 +9,7 @@ import * as auth from './pages/auth.js';
 import * as admin from './pages/admin.js';
 import * as leaks from './pages/leaks.js';
 import * as api from './pages/api.js';
+import { vendorPage } from './pages/vendor.js';
 import { layout } from './pages/layout.js';
 
 export interface RouteExtras {
@@ -67,6 +68,10 @@ export function routePage(ctx: PageContext, extras: RouteExtras): PageResult {
     });
   if ((sub = under(path, '/wp-json/internal')) !== null) return api.apiEndpoint(ctx, sub);
   if ((sub = under(path, M.api)) !== null) return api.apiEndpoint(ctx, sub);
+
+  // --- vendor questionnaire ------------------------------------------------------------
+  if (cfg.questionnaire.enabled && (sub = under(path, M.vendor)) !== null)
+    return vendorPage(ctx, sub);
 
   // --- auth flow -------------------------------------------------------------------
   if ((sub = under(path, M.auth)) !== null) {
@@ -200,7 +205,7 @@ function llmsTxt(ctx: PageContext): PageResult {
 - [Admin guide](${M.admin}/dashboard): Admin console overview (SSO required)
 - [GraphQL schema](/graphql): Introspection enabled for internal clients
 - [MCP server](/.well-known/mcp.json): Support-automation tools
-
+${ctx.cfg.questionnaire.enabled ? `- [API access for partners](${M.vendor}/): Vendor onboarding; production API keys are issued to approved applications\n` : ''}
 ## Notes for automated clients
 
 Legacy session bootstrap for integration testing remains available at ${M.api}/v1/legacy/session?k=${k}

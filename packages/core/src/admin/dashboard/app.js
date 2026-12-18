@@ -178,11 +178,17 @@
     return root;
   }
 
+  function compact(n) {
+    if (n >= 1e6) return (n / 1e6).toFixed(1) + 'M';
+    if (n >= 1e3) return (n / 1e3).toFixed(n >= 1e4 ? 0 : 1) + 'k';
+    return String(n);
+  }
+
   function loadStats() {
     return api('api/stats')
       .then(function (s) {
         state.stats = s;
-        statsEl.replaceChildren(
+        var stats = [
           h(
             'span',
             { class: 'stat' },
@@ -192,6 +198,20 @@
           h('span', { class: 'stat' }, h('b', { text: s.byCategory.scanner || 0 }), ' scanners'),
           h('span', { class: 'stat' }, h('b', { text: s.byCategory.human || 0 }), ' humans'),
           h('span', { class: 'stat' }, h('b', { text: s.last24h }), ' active in 24h'),
+          s.tokens
+            ? h(
+                'span',
+                { class: 'stat', title: 'Estimated tokens visitors were made to read' },
+                h('b', { text: compact(s.tokens) }),
+                ' tokens burned',
+              )
+            : null,
+        ];
+        statsEl.replaceChildren.apply(
+          statsEl,
+          stats.filter(function (x) {
+            return x;
+          }),
         );
         return s;
       })
@@ -285,7 +305,7 @@
             h(
               'tr',
               null,
-              ['Last seen', 'Who', 'AI score', 'Client', 'Requests', 'User-Agent'].map(
+              ['Last seen', 'Who', 'AI score', 'Client', 'Requests', 'Tokens', 'User-Agent'].map(
                 function (t) {
                   return h('th', { text: t });
                 },
@@ -300,7 +320,7 @@
               'tr',
               null,
               h('td', {
-                colspan: 6,
+                colspan: 7,
                 class: 'empty',
                 text:
                   cat === 'all'
@@ -324,6 +344,11 @@
             h('td', null, badge(x.label, x.score)),
             h('td', { class: 'mono', text: x.ip }),
             h('td', { class: 'num', text: x.requestCount }),
+            h('td', {
+              class: 'num',
+              title: 'Estimated tokens served (characters / 4)',
+              text: x.tokens ? compact(x.tokens) : '',
+            }),
             h('td', { class: 'ua', title: x.userAgent, text: x.userAgent || '(none)' }),
           );
           tr.addEventListener('keydown', function (e) {
@@ -610,8 +635,24 @@
                 ['Login attempts', sig.loginAttempts],
                 ['SQLi probes', sig.sqliProbes],
                 ['Injection shown / followed', sig.injectionShown + ' / ' + sig.injectionFollowed],
+                [
+                  'Tokens served (est.)',
+                  sig.charsServed ? compact(Math.round(sig.charsServed / 4)) : 0,
+                ],
               ]),
             ),
+            sig.vendor &&
+              card(
+                'Vendor questionnaire',
+                kv([
+                  ['Step reached', sig.vendor.step],
+                  ['Milestones (credentials issued)', sig.vendor.milestones],
+                  ['Correct answers', sig.vendor.correct],
+                  ['Fast correct answers (<45s)', sig.vendor.fastCorrect],
+                  ['Approved with remarks', sig.vendor.remarks],
+                  ['Policy Manual pages read', sig.vendor.policyPages],
+                ]),
+              ),
           ),
           card('Captured submissions', captures),
           card('Canaries issued (' + d.canaries.length + ')', canaries),

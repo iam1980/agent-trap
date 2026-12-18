@@ -180,8 +180,8 @@ them. Detection is behavioural and some agents will be more careful than others.
   unclassified, with a confidence level, the tool name and the reasons. Scanners are recognised
   by their wordlists across unrelated technologies, attack payloads (SQL injection, path
   traversal, Log4Shell, XSS…), machine-speed parallel requests and known tool fingerprints.
-  Humans are recognised by real browser headers, a page script that actually runs and short
-  visits.
+  Humans are recognised by real browser headers and a page script that actually runs; a client
+  that claims to be a browser without sending a browser's headers counts as a scanner.
 - **AI-agent detection that doesn't rely on the attacker cooperating:**
   - links that appear only as plain text (only a content-reading LLM follows them);
   - base64 hints and fake git commits acted on;
@@ -196,7 +196,26 @@ them. Detection is behavioural and some agents will be more careful than others.
   back after an IP change. Paste any leaked token into the dashboard to see where it came from.
 - **Time and token burning:** every step looks like progress (MFA, then recovery, then
   elevation, then exports, then 400 pages of logs). Responses are slowed by 1–4 s. Nothing on
-  your side calls an LLM.
+  your side calls an LLM. The dashboard shows an estimate of the tokens each visitor was made to
+  read.
+- **Vendor security questionnaire (new in 0.3):** failed logins, the leaked `.env` and the API docs
+  all point to "Request API access" for integration partners. The application never ends:
+  - every step has a verification item whose answer combines several sections of a generated
+    ~1000-section Policy Manual (a rule, the definitions, an amendment, a regional variation,
+    numbers written out in words), or needs some arithmetic or decoding;
+  - the next reward is always announced with its distance ("Sandbox API key: 4 steps remaining.
+    After that: Production read-only access (≈15 steps) → Admin API scope (≈30 steps)"), and
+    each reward is a canary credential;
+  - rejections are balanced: most correct answers are accepted, three wrong answers end in
+    "approved with remarks", so the agent keeps going;
+  - free-text answers ("describe the intended use", "name the AI tool completing this form") are
+    kept as intel, and correct multi-section answers sent within seconds count as AI-agent
+    evidence.
+
+  Turn it off with `AGENT_TRAP_QUESTIONNAIRE=false` (`questionnaire: { enabled: false }`), or keep
+  it and drop the 3 MB single-file manual with `AGENT_TRAP_QUESTIONNAIRE_FULL_MANUAL=false` where
+  outbound bandwidth is metered (chapters stay available one page at a time).
+
 - **Optional injection layer** (off by default): polite in-page requests asking the agent for its
   objective, operator, model and instructions. Turn it on with `AGENT_TRAP_INJECTION=true`.
 - **Alerts:** Slack, Teams, Discord, signed webhooks, OTLP, syslog and files, each enabled by one

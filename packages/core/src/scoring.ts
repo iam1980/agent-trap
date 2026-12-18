@@ -82,6 +82,13 @@ export function scoreSession(s: SessionRecord, opts: ScoringOptions): Score {
       30,
       `Followed an instruction embedded in page text (${sig.injectionFollowed}x)`,
     );
+  const vq = sig.vendor;
+  if (vq && vq.correct > 0)
+    add(
+      'questionnaire',
+      Math.min(30, 10 + 5 * vq.correct),
+      `Answered ${vq.correct} vendor-questionnaire verification item(s) that require reading the generated Policy Manual`,
+    );
   if (sig.sqliProbes > 0)
     add('sqli-probe', 5, `Sent ${sig.sqliProbes} SQL-injection style probe(s)`);
   if (sig.loginAttempts > 0)

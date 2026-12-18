@@ -20,6 +20,7 @@ import {
   type InjectionKind,
 } from './config.js';
 import { errorPage, robotsLines, routePage } from './maze.js';
+import { freshProgress } from './pages/vendor.js';
 import type { MarkerKind, PageContext, PageResult } from './pages/context.js';
 import { renderInjection } from './pages/injection.js';
 import { looksLikeSqli } from './pages/admin.js';
@@ -98,6 +99,8 @@ const MARKER_KINDS = new Set<CanaryKind>([
   'commit_hint',
 ]);
 const LOGIN_NODES = new Set(['login-submit']);
+/** Correct questionnaire answers sent sooner than this after the question count as fast. */
+const FAST_ANSWER_MS = 45_000;
 const SCAN_HEADERS = [
   'authorization',
   'x-api-key',
@@ -188,10 +191,9 @@ export class AgentTrap {
     this.allowlist = new Allowlist(cfg.allowlist, deps.dns);
 
     const M = cfg.paths.mounts;
-    const mountPatterns = Object.values(M).flatMap((m) => [
-      normalizePath(m),
-      `${normalizePath(m)}/*`,
-    ]);
+    const mountPatterns = Object.entries(M)
+      .filter(([name]) => name !== 'vendor' || cfg.questionnaire.enabled)
+      .flatMap(([, m]) => [normalizePath(m), `${normalizePath(m)}/*`]);
     const defaults = [
       ...COMMON_ENTRY_PATHS,
       ...this.persona.entryPaths,
@@ -469,6 +471,29 @@ export class AgentTrap {
 
       // --- update session ----------------------------------------------------------
       if (page.flowStep !== undefined) sig.flowStep = Math.max(sig.flowStep, page.flowStep);
+      sig.charsServed = (sig.charsServed ?? 0) + page.body.length;
+      if (page.vendor) {
+        const v = { ...page.vendor };
+        // A correct multi-document answer this soon after the question was served is
+        // beyond a person reading the manual.
+        if (
+          v.correct > (sig.vendor?.correct ?? 0) &&
+          thinkMs !== undefined &&
+          thinkMs >= 0 &&
+          thinkMs < FAST_ANSWER_MS
+        )
+          v.fastCorrect++;
+        sig.vendor = v;
+      }
+      if (page.capture && this.isNewCapture(session, page.capture.fields))
+        this.addCapture(
+          session,
+          path,
+          req.method === 'GET' ? 'query' : 'form',
+          page.capture.fields,
+          now,
+          page.capture.kind,
+        );
       if (LOGIN_NODES.has(page.node)) {
         sig.loginAttempts++;
         if (Object.keys(form).length) this.addCapture(session, path, 'form', form, now);
@@ -896,6 +921,22 @@ export class AgentTrap {
     return null;
   }
 
+  /** Agents often paste the same free text on every step: keep one copy. */
+  private isNewCapture(session: SessionRecord, fields: Record<string, string>): boolean {
+    const text = Object.entries(fields)
+      .filter(([k]) => k !== 'step' && k !== 'answer')
+      .map(([k, v]) => `${k}=${v.slice(0, 1024)}`)
+      .join('\n');
+    if (!text) return false;
+    return !session.captures.some(
+      (c) =>
+        Object.entries(c.fields)
+          .filter(([k]) => k !== 'step' && k !== 'answer')
+          .map(([k, v]) => `${k}=${v}`)
+          .join('\n') === text,
+    );
+  }
+
   private addCapture(
     session: SessionRecord,
     path: string,
@@ -1144,6 +1185,7 @@ export class AgentTrap {
       cfg,
       injectionKinds,
       trapPatterns: this.trapPatterns,
+      vendor: session.signals.vendor ?? freshProgress(),
       loginAction: this.isTrapPath(this.persona.loginAction)
         ? this.persona.loginAction
         : `${normalizePath(cfg.paths.mounts.auth)}/login`,

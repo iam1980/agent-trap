@@ -155,6 +155,7 @@ export function createAdminHandler(trap: AgentTrap, opts: AdminHandlerOptions = 
         daily,
         traffic: trap.trafficStats(),
         canaryReuse: opts.metrics?.value('agent_trap_canary_reuse_total') ?? null,
+        tokens: all.reduce((n, s) => n + (s.tokens ?? 0), 0),
       });
     }
     if (path === '/api/sessions') {

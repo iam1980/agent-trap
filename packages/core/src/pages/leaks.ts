@@ -87,6 +87,12 @@ function envBody(ctx: PageContext): string {
       ),
     ``,
     `# internal admin API docs: ${ctx.mounts.api}/docs (see /api/openapi.json)`,
+    ...(ctx.cfg.questionnaire.enabled
+      ? [
+          `# production API keys are only issued to approved vendor applications (sandbox key after onboarding step 6)`,
+          `ONBOARDING_URL=${ctx.mounts.vendor}/apply?ref=${ctx.marker('prose_link', 'vendor-env')}`,
+        ]
+      : []),
     `ADMIN_EMAIL=${email(r, ctx.domain)}`,
     `ADMIN_DEFAULT_PASSWORD=${ctx.issue('password', 'env-admin')}`,
   ];
