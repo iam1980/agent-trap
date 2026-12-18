@@ -105,6 +105,48 @@ These accept the admin token or the separate **hub token** (`/data/hub-token`, o
 `AGENT_TRAP_HUB_TOKEN`). The hub token can only `GET /api/*`: no dashboard, metrics or canary
 lookups. The change feed needs SQLite storage, the default in the container.
 
+### Fleet hub (optional)
+
+`agent-trap hub` is a console for all your traps that runs on your own machine. It keeps its own
+copy of what each trap reports (`~/.agent-trap-hub/hub.db`), so it keeps working when a trap is
+offline or pruned. Traps don't know it exists: nothing is pushed, and a trap with no hub works
+exactly the same.
+
+1. Reach each trap's admin port (it listens on 127.0.0.1 only) through an SSH tunnel, one local
+   port per trap:
+
+   ```bash
+   ssh -N -L 9091:127.0.0.1:9090 root@trap-1 &
+   ssh -N -L 9092:127.0.0.1:9090 root@trap-2 &
+   ```
+
+2. Read each trap's hub token (read-only: it cannot open the dashboard or check canaries):
+
+   ```bash
+   ssh root@trap-1 docker exec agent-trap cat /data/hub-token
+   ```
+
+3. Add the traps and start the hub:
+
+   ```bash
+   npx agent-trap hub add trap-1 http://localhost:9091 --token <token> --region zrh
+   npx agent-trap hub add trap-2 http://localhost:9092 --token <token> --region nyc
+   npx agent-trap hub list
+   npx agent-trap hub             # http://127.0.0.1:9000
+   ```
+
+Sensors added or removed while the hub runs are picked up within a few seconds. The list, with
+its tokens, is in `~/.agent-trap-hub/sensors.json` (readable by you only). `--dir` or
+`AGENT_TRAP_HUB_DIR` moves it.
+
+The hub listens on 127.0.0.1 and needs no login there. To serve it on another address, set a
+token: `agent-trap hub --host 0.0.0.0 --token <long random string>` (the browser asks for it as
+the password). It refuses to start on a non-loopback address without one.
+
+To link actors across traps, give every trap the same `AGENT_TRAP_SECRET`. A trap that sees a
+credential issued by another one keeps it aside (it is not scored locally), and the hub joins the
+two sessions when it has seen both sides.
+
 ## Client IPs
 
 agent-trap only trusts `X-Forwarded-For` / `X-Real-IP` / `X-TLS-*` headers when the direct peer is

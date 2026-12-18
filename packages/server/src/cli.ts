@@ -8,6 +8,8 @@ import { loadConfig } from './config.js';
 import { openStorage, resolveSecret, startServer } from './server.js';
 import { resolvePaths } from './paths.js';
 import { SHARED_NOTE, snippet, type SnippetKind } from './snippets.js';
+import { addSensor, hubDir, readSensors, removeSensor } from './hub/sensors.js';
+import { startHub } from './hub/server.js';
 
 const HELP = `agent-trap — deception kit for AI-agent attackers
 
@@ -26,6 +28,16 @@ Usage:
   agent-trap sessions [--min-score N] [--limit N]
   agent-trap session <id>                 print a full session record
   agent-trap healthcheck                  exit 0 if the local server answers (for Docker HEALTHCHECK)
+
+Fleet hub (optional; runs on your own machine and reads your traps' read-only API):
+  agent-trap hub [--port 9000] [--host 127.0.0.1] [--token T]
+                                          serve the fleet console (a non-loopback --host needs --token)
+  agent-trap hub add <name> <url> [--token T] [--region R]
+                                          add or replace a sensor; url is its admin API (e.g. an SSH
+                                          tunnel http://localhost:9091), token its /data/hub-token
+  agent-trap hub list                     list sensors
+  agent-trap hub remove <name>            remove a sensor (its stored data stays in hub.db)
+  (hub data lives in ~/.agent-trap-hub, or --dir / $AGENT_TRAP_HUB_DIR)
 
 Options:
   -c, --config FILE   config file (default: ./agent-trap.config.{json,yaml,yml} or $AGENT_TRAP_CONFIG)
@@ -80,6 +92,10 @@ async function main(argv: string[]): Promise<number> {
       as: { type: 'string' },
       'min-score': { type: 'string' },
       limit: { type: 'string' },
+      dir: { type: 'string' },
+      port: { type: 'string' },
+      host: { type: 'string' },
+      region: { type: 'string' },
       help: { type: 'boolean', short: 'h' },
     },
   });
@@ -107,6 +123,7 @@ async function main(argv: string[]): Promise<number> {
     const r = await simulate({ url, as, ...admin });
     return r.trapFound ? 0 : 1;
   }
+  if (cmd === 'hub') return hub(rest, values);
   const cfg = loadConfig(values.config ? { file: values.config } : {});
   const quiet = () => undefined;
 
@@ -213,6 +230,81 @@ async function main(argv: string[]): Promise<number> {
     }
     default:
       process.stderr.write(HELP);
+      return 2;
+  }
+}
+
+async function hub(
+  rest: string[],
+  values: { dir?: string; port?: string; host?: string; token?: string; region?: string },
+): Promise<number> {
+  const dir = hubDir(values.dir);
+  const [sub, ...args] = rest;
+  switch (sub) {
+    case undefined:
+    case 'serve': {
+      const port = Number(values.port ?? process.env.AGENT_TRAP_HUB_PORT ?? 9000);
+      if (!Number.isInteger(port) || port < 0 || port > 65535) {
+        console.error('agent-trap hub: --port must be 0-65535');
+        return 2;
+      }
+      const running = await startHub({
+        dir,
+        port,
+        host: values.host ?? process.env.AGENT_TRAP_HUB_HOST ?? '127.0.0.1',
+        ...((values.token ?? process.env.AGENT_TRAP_HUB_UI_TOKEN)
+          ? { token: values.token ?? process.env.AGENT_TRAP_HUB_UI_TOKEN }
+          : {}),
+      });
+      const stop = () => {
+        running.close().finally(() => process.exit(0));
+      };
+      process.once('SIGTERM', stop);
+      process.once('SIGINT', stop);
+      return -1;
+    }
+    case 'add': {
+      const [name, url] = args;
+      if (!name || !url) {
+        console.error('usage: agent-trap hub add <name> <url> [--token T] [--region R]');
+        return 2;
+      }
+      const list = addSensor(dir, {
+        name,
+        url,
+        ...(values.token ? { token: values.token } : {}),
+        ...(values.region ? { region: values.region } : {}),
+      });
+      console.log(`added ${name} (${list.length} sensor${list.length === 1 ? '' : 's'} in ${dir})`);
+      if (!values.token)
+        console.error(
+          'note: no --token given; the trap will refuse unless its admin API needs no auth.',
+        );
+      return 0;
+    }
+    case 'list': {
+      const list = readSensors(dir);
+      if (!list.length) console.log(`no sensors (${dir}/sensors.json)`);
+      for (const s of list)
+        console.log(
+          `${s.name.padEnd(16)} ${s.url.padEnd(32)} ${(s.region ?? '').padEnd(12)} ${s.token ? 'token set' : 'no token'}`,
+        );
+      return 0;
+    }
+    case 'remove': {
+      if (!args[0]) {
+        console.error('usage: agent-trap hub remove <name>');
+        return 2;
+      }
+      if (!removeSensor(dir, args[0])) {
+        console.error(`no sensor named ${args[0]}`);
+        return 1;
+      }
+      console.log(`removed ${args[0]}`);
+      return 0;
+    }
+    default:
+      console.error('usage: agent-trap hub [serve|add|list|remove]');
       return 2;
   }
 }

@@ -343,8 +343,12 @@ export class AgentTrap {
     ].join('\n');
     // A random string can pass the 25-bit MAC; only cores tied to a real session count.
     const presented: DecodedCore[] = [];
+    // Valid cores with no local session: possibly issued by another trap sharing this
+    // secret. Kept for the fleet hub to match against what it saw issued; not scored.
+    const foreign: string[] = [];
     for (const d of scanForCores(this.secret, scanText))
       if (await this.storage.findSessionByTag(d.tag)) presented.push(d);
+      else if (!foreign.includes(d.core)) foreign.push(d.core);
 
     // --- session -------------------------------------------------------------
     // Requests from one client can arrive in parallel (scanners): serialise the
@@ -384,6 +388,10 @@ export class AgentTrap {
         sig.parallelRequests = (sig.parallelRequests ?? 0) + 1;
       if (session.identifiedBy === 'cookie') sig.cookieReturned = true;
 
+      for (const core of foreign) {
+        session.foreignCores ??= [];
+        if (!session.foreignCores.includes(core)) pushBounded(session.foreignCores, core, 100);
+      }
       const alerts: { rule: AlertRule; message: string; data?: Record<string, unknown> }[] = [];
       const markerNames: string[] = [];
       for (const d of presented) {

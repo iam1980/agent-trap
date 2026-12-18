@@ -1,0 +1,239 @@
+/* Hub-only additions on top of the trap dashboard stylesheet. */
+.sensor-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  border-top: 1px solid var(--text);
+  border-left: 1px solid var(--line);
+}
+.sensor {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 20px;
+  border-right: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+}
+.sensor.offline {
+  background: var(--bad-bg);
+}
+.sensor-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.sensor-head .mono-label {
+  margin-left: auto;
+}
+.sensor-name {
+  font-family: var(--display);
+  font-size: 24px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--text);
+  text-decoration: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sensor-name:hover {
+  text-decoration: underline;
+}
+.status-dot {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--c-unclassified);
+}
+.status-dot.online {
+  background: var(--c-human);
+}
+.status-dot.offline {
+  background: var(--bad);
+}
+.sensor-sub {
+  display: flex;
+  gap: 12px;
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+.sensor.offline .sensor-sub span:first-child {
+  color: var(--bad);
+}
+.sensor-spec {
+  margin: 0;
+}
+.sensor-spark {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.disk.unknown .pct {
+  color: var(--muted);
+}
+a.cell {
+  text-decoration: none;
+}
+a.cell:hover {
+  background: var(--hover);
+}
+.empty-box {
+  padding: 28px;
+  border: 1px dashed var(--line-strong);
+}
+
+/* live feed */
+.feed {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border-top: 1px solid var(--text);
+}
+.ev {
+  display: grid;
+  grid-template-columns: 70px 110px 76px 120px minmax(0, 1fr);
+  gap: 10px;
+  align-items: baseline;
+  padding: 8px 4px;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+  cursor: pointer;
+}
+.ev:hover,
+.ev:focus,
+.ev.picked {
+  background: var(--hover);
+  outline: none;
+}
+.feed.compact .ev {
+  grid-template-columns: 62px minmax(0, 1fr);
+  row-gap: 2px;
+}
+.feed.compact .ev-sensor,
+.feed.compact .cat,
+.feed.compact .ev-type {
+  display: none;
+}
+.ev-time,
+.ev-sensor {
+  font-size: 12px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ev-type {
+  font-weight: 500;
+}
+.ev-text {
+  font-family: var(--mono);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ev-session-new .ev-type {
+  color: var(--accent);
+}
+.ev-canary-reused .ev-type,
+.ev.cross .ev-text {
+  color: var(--bad);
+  font-weight: 600;
+}
+.ev-reclassified .ev-type {
+  color: var(--warn);
+}
+.inspector h3 {
+  margin: 0 0 14px;
+  font-size: 22px;
+  font-weight: 500;
+}
+.inspector dd {
+  word-break: break-all;
+}
+.button {
+  display: inline-block;
+  margin-top: 16px;
+  padding: 10px 16px;
+  background: var(--text);
+  color: var(--bg);
+  text-decoration: none;
+  font: 12px var(--mono);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.button:hover {
+  color: var(--bg);
+  opacity: 0.85;
+}
+select {
+  font: inherit;
+  padding: 7px 10px;
+  border: 1px solid var(--line-strong);
+  background: var(--panel);
+  color: var(--text);
+}
+
+/* traffic */
+.tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0;
+  border-bottom: 1px solid var(--line);
+}
+.tab {
+  padding: 10px 16px;
+  font: 12px var(--mono);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+  text-decoration: none;
+  border-bottom: 2px solid transparent;
+}
+.tab.active {
+  color: var(--text);
+  border-bottom-color: var(--text);
+}
+.spec.bars dd {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.spec.bars .meter {
+  flex: 1;
+  height: 6px;
+  background: var(--line);
+}
+.spec.bars .meter i {
+  display: block;
+  height: 100%;
+  background: var(--text);
+}
+
+/* sessions and actors */
+.path {
+  max-width: 420px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.actor-callout {
+  padding: 20px;
+  border: 1px solid var(--bad);
+  background: var(--bad-bg);
+}
+.actor-callout h2 {
+  margin: 0 0 6px;
+}
+.pill {
+  display: inline-block;
+  padding: 2px 6px;
+  font: 10px var(--mono);
+  letter-spacing: 0.08em;
+  border: 1px solid currentColor;
+}
+.pill.cross {
+  color: var(--bad);
+}

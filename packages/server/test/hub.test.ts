@@ -1,0 +1,272 @@
+import { existsSync, mkdtempSync, readFileSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { loadConfig } from '../src/config.js';
+import { startServer, type RunningServer } from '../src/server.js';
+import { addSensor, readSensors, removeSensor } from '../src/hub/sensors.js';
+import { startHub, type RunningHub } from '../src/hub/server.js';
+
+const SECRET = 'fleet-shared-secret-0123456789abcdef';
+const HUB_TOKEN = 'hub-read-token-0123456789';
+
+const traps: RunningServer[] = [];
+const hubs: RunningHub[] = [];
+afterEach(async () => {
+  await Promise.all(hubs.splice(0).map((h) => h.close()));
+  await Promise.all(traps.splice(0).map((r) => r.close()));
+});
+
+async function trap(adminPort = 0) {
+  const dataDir = mkdtempSync(join(tmpdir(), 'agent-trap-sensor-'));
+  const cfg = loadConfig({
+    cwd: dataDir,
+    env: { AGENT_TRAP_SECRET: SECRET, AGENT_TRAP_HUB_TOKEN: HUB_TOKEN },
+    overrides: {
+      delay: { minMs: 0, maxMs: 0 },
+      server: {
+        port: 0,
+        host: '127.0.0.1',
+        admin: { port: adminPort, host: '127.0.0.1', token: 'dashboard-token-0123456789' },
+        logEvents: false,
+        dataDir,
+        storage: { type: 'sqlite' },
+      },
+    },
+  });
+  const r = await startServer(cfg, { log: () => undefined });
+  traps.push(r);
+  return { r, base: `http://127.0.0.1:${r.port}`, admin: `http://127.0.0.1:${r.adminPort}` };
+}
+
+async function hub(sensors: { name: string; url: string; token?: string }[]) {
+  const dir = mkdtempSync(join(tmpdir(), 'agent-trap-hub-'));
+  for (const s of sensors) addSensor(dir, s);
+  const h = await startHub({
+    dir,
+    port: 0,
+    reloadMs: 100,
+    log: () => undefined,
+    poller: { waitSec: 1, healthIntervalMs: 200, maxBackoffMs: 300 },
+  });
+  hubs.push(h);
+  const get = async <T>(path: string) => (await (await fetch(h.url + path)).json()) as T;
+  return { h, dir, get };
+}
+
+async function until<T>(fn: () => Promise<T | undefined | false>, ms = 10_000): Promise<T> {
+  const end = Date.now() + ms;
+  for (;;) {
+    const v = await fn();
+    if (v) return v;
+    if (Date.now() > end) throw new Error('timed out waiting');
+    await new Promise((ok) => setTimeout(ok, 100));
+  }
+}
+
+type Fleet = {
+  sensors: {
+    name: string;
+    status: string;
+    sessions: number;
+    lastError: string | null;
+    health: { disk?: { freePct: number } } | null;
+  }[];
+  totals: { sensors: number; online: number; sessions: number };
+};
+type Ev = {
+  seq: number;
+  sensor: string;
+  session: string | null;
+  type: string;
+  data: Record<string, unknown>;
+};
+
+const UA = { 'user-agent': 'python-requests/2.31 hub-test' };
+
+describe('fleet hub', { timeout: 20_000 }, () => {
+  it('reads sessions, requests and health from two sensors', async () => {
+    const a = await trap();
+    const b = await trap();
+    await fetch(`${a.base}/.env`, { headers: UA });
+    await fetch(`${b.base}/.git/config`, { headers: UA });
+    const { get } = await hub([
+      { name: 'alpha', url: a.admin, token: HUB_TOKEN },
+      { name: 'bravo', url: b.admin, token: HUB_TOKEN },
+    ]);
+    const fleet = await until(async () => {
+      const f = await get<Fleet>('api/fleet');
+      return f.totals.sessions === 2 && f.totals.online === 2 && f;
+    });
+    expect(fleet.sensors.map((s) => s.name)).toEqual(['alpha', 'bravo']);
+    expect(fleet.sensors[0]!.health!.disk!.freePct).toBeGreaterThanOrEqual(0);
+
+    const sessions =
+      await get<{ sensor: string; id: string; requestCount: number }[]>('api/sessions');
+    expect(sessions.map((s) => s.sensor).sort()).toEqual(['alpha', 'bravo']);
+    const onA = sessions.find((s) => s.sensor === 'alpha')!;
+    const d = await get<{ requests: { path: string; idx: number }[] }>(
+      `api/sessions/alpha/${onA.id}`,
+    );
+    expect(d.requests.map((r) => r.path)).toEqual(['/.env']);
+
+    // Live: a new request becomes a request event (only new requests are fetched).
+    const { lastSeq } = await get<{ lastSeq: number }>('api/events?limit=1');
+    const waiting = get<{ events: Ev[] }>(`api/events?after=${lastSeq}&wait=10`);
+    await fetch(`${a.base}/wp-login.php`, { headers: UA });
+    const evs = (await waiting).events;
+    expect(evs.length).toBeGreaterThan(0);
+    const req = await until(async () =>
+      (await get<{ events: Ev[] }>(`api/events?after=${lastSeq}`)).events.find(
+        (e) => e.type === 'request',
+      ),
+    );
+    expect(req).toMatchObject({
+      sensor: 'alpha',
+      session: onA.id,
+      data: { path: '/wp-login.php' },
+    });
+    const after = await until(async () => {
+      const x = await get<{ requests: { path: string; idx: number }[] }>(
+        `api/sessions/alpha/${onA.id}`,
+      );
+      return x.requests.length === 2 && x;
+    });
+    expect(after.requests.map((r) => [r.idx, r.path])).toEqual([
+      [1, '/wp-login.php'],
+      [0, '/.env'],
+    ]);
+
+    const traffic = await get<{ days: { byCategory: Record<string, number> }[] }>(
+      'api/traffic?days=7',
+    );
+    expect(traffic.days).toHaveLength(7);
+    expect(
+      traffic.days.reduce((n, d) => n + Object.values(d.byCategory).reduce((x, y) => x + y, 0), 0),
+    ).toBe(2);
+  });
+
+  it('links a canary issued on one sensor and used on another into one actor', async () => {
+    const a = await trap();
+    const b = await trap();
+    const env = await (await fetch(`${a.base}/.env`, { headers: UA })).text();
+    const key = /AWS_ACCESS_KEY_ID=(\S+)/.exec(env)![1]!;
+    // Another address and client: only the credential ties the two together.
+    await fetch(`${b.base}/.env?AWS_ACCESS_KEY_ID=${encodeURIComponent(key)}`, {
+      headers: { 'user-agent': 'Mozilla/5.0 (X11; Linux x86_64) agent-run' },
+    });
+
+    const { get } = await hub([
+      { name: 'alpha', url: a.admin, token: HUB_TOKEN },
+      { name: 'bravo', url: b.admin, token: HUB_TOKEN },
+    ]);
+    type Actor = {
+      id: string;
+      sensors: string[];
+      crossSensor: boolean;
+      members: { sensor: string }[];
+    };
+    const actors = await until(async () => {
+      const x = await get<Actor[]>('api/actors');
+      return x.length > 0 && x;
+    });
+    expect(actors).toHaveLength(1);
+    expect(actors[0]!.crossSensor).toBe(true);
+    expect(actors[0]!.sensors.sort()).toEqual(['alpha', 'bravo']);
+
+    const ev = await until(async () =>
+      (await get<{ events: Ev[] }>('api/events?limit=100')).events.find(
+        (e) => e.type === 'canary.reused',
+      ),
+    );
+    expect(ev).toMatchObject({ sensor: 'bravo', data: { crossSensor: true } });
+
+    const user = (await get<{ sensor: string; id: string }[]>('api/sessions?sensor=bravo'))[0]!;
+    const detail = await get<{ linked: { sensor: string }[] }>(`api/sessions/bravo/${user.id}`);
+    expect(detail.linked.map((l) => l.sensor)).toEqual(['alpha']);
+  });
+
+  it('starts over when a sensor reports a new epoch', async () => {
+    const a = await trap();
+    await fetch(`${a.base}/.env`, { headers: UA });
+    const { get } = await hub([{ name: 'alpha', url: a.admin, token: HUB_TOKEN }]);
+    await until(async () => (await get<Fleet>('api/fleet')).totals.sessions === 1);
+
+    // Same address, fresh store (a reinstall): new epoch, revisions from 1 again.
+    const port = a.r.adminPort!;
+    await traps.splice(traps.indexOf(a.r), 1)[0]!.close();
+    const a2 = await trap(port);
+    await fetch(`${a2.base}/.git/config`, { headers: { 'user-agent': 'curl/8.0' } });
+
+    await until(async () =>
+      (await get<{ events: Ev[] }>('api/events?limit=500')).events.some(
+        (e) => e.type === 'sensor.reset',
+      ),
+    );
+    await until(async () => (await get<Fleet>('api/fleet')).totals.sessions === 2);
+  });
+
+  it('marks an unreachable or unauthorised sensor offline and keeps serving', async () => {
+    const a = await trap();
+    const { get } = await hub([
+      { name: 'ghost', url: 'http://127.0.0.1:1' },
+      { name: 'wrongkey', url: a.admin, token: 'not-the-token-0000000' },
+    ]);
+    const f = await until(async () => {
+      const x = await get<Fleet>('api/fleet');
+      return x.sensors.every((s) => s.status === 'offline') && x;
+    });
+    expect(f.totals).toMatchObject({ sensors: 2, online: 0 });
+    expect(f.sensors.find((s) => s.name === 'wrongkey')!.lastError).toMatch(/unauthorized/);
+  });
+
+  it('picks up sensors added while running', async () => {
+    const a = await trap();
+    await fetch(`${a.base}/.env`, { headers: UA });
+    const { dir, get } = await hub([]);
+    expect((await get<Fleet>('api/fleet')).totals.sensors).toBe(0);
+    addSensor(dir, { name: 'late', url: a.admin, token: HUB_TOKEN });
+    await until(async () => (await get<Fleet>('api/fleet')).totals.sessions === 1);
+  });
+
+  it('serves the console with a strict CSP and needs a token off loopback', async () => {
+    const { h } = await hub([]);
+    const page = await fetch(h.url);
+    expect(page.headers.get('content-security-policy')).toContain("script-src 'self'");
+    expect(await page.text()).toContain('<script src="hub.js"></script>');
+    const js = await (await fetch(h.url + 'hub.js')).text();
+    expect(js).not.toMatch(/innerHTML|outerHTML|insertAdjacentHTML|document\.write/);
+    expect((await fetch(h.url + 'api/fleet', { method: 'POST' })).status).toBe(405);
+    await expect(
+      startHub({ dir: mkdtempSync(join(tmpdir(), 'h-')), host: '0.0.0.0', port: 0 }),
+    ).rejects.toThrow(/--token/);
+    const locked = await startHub({
+      dir: mkdtempSync(join(tmpdir(), 'h-')),
+      port: 0,
+      token: 'ui-token-0123456789',
+      log: () => undefined,
+    });
+    hubs.push(locked);
+    expect((await fetch(locked.url + 'api/fleet')).status).toBe(401);
+    const ok = await fetch(locked.url + 'api/fleet', {
+      headers: { authorization: 'Bearer ui-token-0123456789' },
+    });
+    expect(ok.status).toBe(200);
+  });
+});
+
+describe('hub sensors.json', () => {
+  it('is owner-only and add/remove are idempotent', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'agent-trap-hub-'));
+    addSensor(dir, { name: 'a', url: 'http://localhost:9091/', token: 't', region: 'zrh' });
+    addSensor(dir, { name: 'a', url: 'http://localhost:9095' });
+    expect(readSensors(dir)).toEqual([{ name: 'a', url: 'http://localhost:9095' }]);
+    expect(statSync(join(dir, 'sensors.json')).mode & 0o777).toBe(0o600);
+    expect(() => addSensor(dir, { name: '../x', url: 'http://x' })).toThrow();
+    expect(() => addSensor(dir, { name: 'x', url: 'file:///etc/passwd' })).toThrow();
+    expect(removeSensor(dir, 'a')).toBe(true);
+    expect(removeSensor(dir, 'a')).toBe(false);
+    expect(existsSync(join(dir, 'sensors.json'))).toBe(true);
+    expect(JSON.parse(readFileSync(join(dir, 'sensors.json'), 'utf8'))).toEqual({ sensors: [] });
+  });
+});

@@ -54,6 +54,21 @@ categories:
 <sub>Screenshots show simulated traffic: `agent-trap simulate --as agent | scanner | human` produces
 each kind of visitor, so you can see the classification on your own install.</sub>
 
+### Fleet hub: every trap in one console (optional)
+
+Running several traps? `agent-trap hub` runs on your own machine and reads each trap's read-only
+API (over an SSH tunnel). It shows them side by side: which sensors are online, how much disk each
+one has left, a live feed of every request, traffic per sensor, and **actors**: sessions on
+different traps tied together because one used fake credentials another trap handed out (give the
+traps the same `AGENT_TRAP_SECRET`). Traps never depend on it; stop the hub and they carry on.
+
+```bash
+npx agent-trap hub add zurich http://localhost:9091 --token <its /data/hub-token> --region zrh
+npx agent-trap hub    # http://127.0.0.1:9000
+```
+
+See [deploy/README.md](https://github.com/iam1980/agent-trap/blob/main/deploy/README.md) for the setup.
+
 ## Why agent-trap?
 
 AI agents now run reconnaissance and exploitation on their own. They read pages, follow leads,
@@ -353,6 +368,8 @@ npx agent-trap serve --config agent-trap.config.yaml
 npx agent-trap snippet nginx --app-url http://localhost:3000 > agent-trap.locations.conf
 npx agent-trap canary check 'AKIA...'            # which session was given this credential?
 npx agent-trap sessions --min-score 70
+npx agent-trap hub add zurich http://localhost:9091 --token <hub token>   # optional fleet hub
+npx agent-trap hub                               # serve it on http://127.0.0.1:9000
 ```
 
 See [deploy/README.md](https://github.com/iam1980/agent-trap/blob/main/deploy/README.md) for wiring it into a reverse proxy.

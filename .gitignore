@@ -7,6 +7,7 @@ coverage/
 *.sqlite
 bundle/
 packages/core/src/admin/dashboard/assets.generated.ts
+packages/server/src/hub/ui/assets.generated.ts
 .DS_Store
 # runtime data (SQLite db, generated secret)
 data/

@@ -35,10 +35,10 @@
     "node": ">=22.13"
   },
   "scripts": {
-    "build": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.build.json",
-    "bundle": "node ../core/scripts/embed-dashboard.mjs && esbuild src/cli.ts --bundle --platform=node --format=esm --target=node22 --external:node:* --outfile=bundle/agent-trap.mjs --banner:js=\"import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);\"",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "vitest run",
+    "build": "node scripts/embed-hub.mjs && node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.build.json",
+    "bundle": "node ../core/scripts/embed-dashboard.mjs && node scripts/embed-hub.mjs && esbuild src/cli.ts --bundle --platform=node --format=esm --target=node22 --external:node:* --outfile=bundle/agent-trap.mjs --banner:js=\"import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);\"",
+    "typecheck": "node scripts/embed-hub.mjs && tsc -p tsconfig.json --noEmit",
+    "test": "node scripts/embed-hub.mjs && vitest run",
     "snippets": "node dist/cli.js snippet nginx > ../../deploy/nginx/agent-trap.locations.conf && node dist/cli.js snippet caddy > ../../deploy/caddy/agent-trap.caddy && node dist/cli.js snippet traefik > ../../deploy/traefik/agent-trap.yml"
   },
   "dependencies": {

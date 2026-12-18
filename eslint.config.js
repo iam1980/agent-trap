@@ -24,7 +24,7 @@ export default tseslint.config(
     },
   },
   {
-    files: ['packages/core/src/admin/dashboard/app.js'],
+    files: ['packages/core/src/admin/dashboard/app.js', 'packages/server/src/hub/ui/app.js'],
     languageOptions: {
       sourceType: 'script',
       globals: {
@@ -34,6 +34,7 @@ export default tseslint.config(
         fetch: 'readonly',
         setInterval: 'readonly',
         clearInterval: 'readonly',
+        setTimeout: 'readonly',
       },
     },
   },

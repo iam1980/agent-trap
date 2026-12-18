@@ -1,0 +1,475 @@
+/**
+ * The hub's own SQLite store: what it has read from every sensor (session
+ * summaries, recent requests, issued canaries, markers seen), the live event
+ * feed, and per-sensor sync state (change-feed epoch and cursor, health).
+ */
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { DatabaseSync, type StatementSync } from 'node:sqlite';
+
+/** Requests kept per session (newest). */
+export const MAX_REQUESTS_PER_SESSION = 500;
+/** Events kept in the live feed (newest). */
+export const MAX_EVENTS = 50_000;
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS sensor_state (
+  name TEXT PRIMARY KEY,
+  epoch TEXT,
+  cursor INTEGER NOT NULL DEFAULT 0,
+  health TEXT,
+  last_ok INTEGER,
+  last_error TEXT,
+  last_error_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS sessions (
+  sensor TEXT NOT NULL,
+  id TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  extra TEXT,
+  category TEXT NOT NULL,
+  ip TEXT,
+  created_at INTEGER NOT NULL,
+  last_seen INTEGER NOT NULL,
+  tokens INTEGER NOT NULL DEFAULT 0,
+  req_next INTEGER NOT NULL DEFAULT 0,
+  canary_reuse INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (sensor, id)
+);
+CREATE INDEX IF NOT EXISTS sessions_last_seen ON sessions(last_seen);
+CREATE INDEX IF NOT EXISTS sessions_created ON sessions(created_at);
+CREATE TABLE IF NOT EXISTS requests (
+  sensor TEXT NOT NULL,
+  session TEXT NOT NULL,
+  idx INTEGER NOT NULL,
+  ts INTEGER NOT NULL,
+  data TEXT NOT NULL,
+  PRIMARY KEY (sensor, session, idx)
+);
+CREATE INDEX IF NOT EXISTS requests_ts ON requests(ts);
+CREATE TABLE IF NOT EXISTS events (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts INTEGER NOT NULL,
+  sensor TEXT NOT NULL,
+  session TEXT,
+  type TEXT NOT NULL,
+  category TEXT,
+  data TEXT NOT NULL
+);
+-- Keyed by sensor too: with a fleet-wide secret, one visitor (same IP and user agent)
+-- gets the same session id, and so the same canaries, on every trap.
+CREATE TABLE IF NOT EXISTS canaries (
+  core TEXT NOT NULL,
+  sensor TEXT NOT NULL,
+  session TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  token TEXT NOT NULL,
+  path TEXT,
+  issued_at INTEGER NOT NULL,
+  PRIMARY KEY (core, sensor)
+);
+CREATE TABLE IF NOT EXISTS markers (
+  core TEXT NOT NULL,
+  sensor TEXT NOT NULL,
+  session TEXT NOT NULL,
+  notified INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (core, sensor, session)
+);
+`;
+
+export interface SensorState {
+  name: string;
+  epoch: string | null;
+  cursor: number;
+  health: Record<string, unknown> | null;
+  lastOk: number | null;
+  lastError: string | null;
+  lastErrorAt: number | null;
+}
+
+export interface StoredSession {
+  sensor: string;
+  id: string;
+  summary: Record<string, unknown>;
+  extra: Record<string, unknown> | null;
+  category: string;
+  ip: string | null;
+  createdAt: number;
+  lastSeen: number;
+  tokens: number;
+  reqNext: number;
+  canaryReuse: number;
+}
+
+export interface HubEvent {
+  seq: number;
+  ts: number;
+  sensor: string;
+  session: string | null;
+  type: string;
+  category: string | null;
+  data: Record<string, unknown>;
+}
+
+export interface SessionRef {
+  sensor: string;
+  id: string;
+}
+
+export interface Link {
+  core: string;
+  kind: string;
+  issuedOn: SessionRef;
+  seenOn: SessionRef;
+}
+
+type Row = Record<string, unknown>;
+
+const json = (v: unknown) =>
+  typeof v === 'string' ? (JSON.parse(v) as Record<string, unknown>) : null;
+
+function toSession(r: Row): StoredSession {
+  return {
+    sensor: String(r.sensor),
+    id: String(r.id),
+    summary: json(r.summary) ?? {},
+    extra: json(r.extra),
+    category: String(r.category),
+    ip: (r.ip as string | null) ?? null,
+    createdAt: Number(r.created_at),
+    lastSeen: Number(r.last_seen),
+    tokens: Number(r.tokens),
+    reqNext: Number(r.req_next),
+    canaryReuse: Number(r.canary_reuse),
+  };
+}
+
+function toEvent(r: Row): HubEvent {
+  return {
+    seq: Number(r.seq),
+    ts: Number(r.ts),
+    sensor: String(r.sensor),
+    session: (r.session as string | null) ?? null,
+    type: String(r.type),
+    category: (r.category as string | null) ?? null,
+    data: json(r.data) ?? {},
+  };
+}
+
+function toLink(r: Row): Link {
+  return {
+    core: String(r.core),
+    kind: String(r.kind),
+    issuedOn: { sensor: String(r.i_sensor), id: String(r.i_session) },
+    seenOn: { sensor: String(r.s_sensor), id: String(r.s_session) },
+  };
+}
+
+export class HubStore {
+  readonly db: DatabaseSync;
+  private readonly st: Record<string, StatementSync>;
+  private inserts = 0;
+
+  constructor(path: string) {
+    if (path !== ':memory:') {
+      mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+      if (!existsSync(path)) closeSync(openSync(path, 'a', 0o600));
+      chmodSync(path, 0o600);
+    }
+    this.db = new DatabaseSync(path);
+    this.db.exec(
+      'PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;',
+    );
+    this.db.exec(SCHEMA);
+    const p = (sql: string) => this.db.prepare(sql);
+    this.st = {
+      getState: p('SELECT * FROM sensor_state WHERE name = ?'),
+      ensureState: p('INSERT OR IGNORE INTO sensor_state (name) VALUES (?)'),
+      setCursor: p('UPDATE sensor_state SET epoch = ?, cursor = ? WHERE name = ?'),
+      setHealth: p('UPDATE sensor_state SET health = ?, last_ok = ? WHERE name = ?'),
+      setError: p('UPDATE sensor_state SET last_error = ?, last_error_at = ? WHERE name = ?'),
+      getSession: p('SELECT * FROM sessions WHERE sensor = ? AND id = ?'),
+      putSession: p(
+        'INSERT INTO sessions (sensor, id, summary, extra, category, ip, created_at, last_seen, tokens, req_next, canary_reuse) ' +
+          'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(sensor, id) DO UPDATE SET summary = excluded.summary, ' +
+          'extra = COALESCE(excluded.extra, sessions.extra), category = excluded.category, ip = excluded.ip, ' +
+          'created_at = excluded.created_at, last_seen = excluded.last_seen, tokens = excluded.tokens, ' +
+          'req_next = excluded.req_next, canary_reuse = excluded.canary_reuse',
+      ),
+      putRequest: p(
+        'INSERT OR REPLACE INTO requests (sensor, session, idx, ts, data) VALUES (?, ?, ?, ?, ?)',
+      ),
+      trimRequests: p('DELETE FROM requests WHERE sensor = ? AND session = ? AND idx < ?'),
+      requests: p(
+        'SELECT idx, data FROM requests WHERE sensor = ? AND session = ? ORDER BY idx DESC LIMIT ?',
+      ),
+      addEvent: p(
+        'INSERT INTO events (ts, sensor, session, type, category, data) VALUES (?, ?, ?, ?, ?, ?)',
+      ),
+      trimEvents: p('DELETE FROM events WHERE seq <= (SELECT MAX(seq) FROM events) - ?'),
+      events: p('SELECT * FROM events WHERE seq > ? ORDER BY seq LIMIT ?'),
+      latestEvents: p('SELECT * FROM events ORDER BY seq DESC LIMIT ?'),
+      putCanary: p(
+        'INSERT OR REPLACE INTO canaries (core, sensor, session, kind, token, path, issued_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      ),
+      canariesOf: p('SELECT * FROM canaries WHERE sensor = ? AND session = ? ORDER BY issued_at'),
+      putMarker: p('INSERT OR IGNORE INTO markers (core, sensor, session) VALUES (?, ?, ?)'),
+      links: p(
+        'SELECT c.core, c.kind, c.sensor AS i_sensor, c.session AS i_session, m.sensor AS s_sensor, m.session AS s_session ' +
+          'FROM markers m JOIN canaries c ON c.core = m.core WHERE NOT (c.sensor = m.sensor AND c.session = m.session)',
+      ),
+      newLinks: p(
+        'SELECT c.core, c.kind, c.sensor AS i_sensor, c.session AS i_session, m.sensor AS s_sensor, m.session AS s_session ' +
+          'FROM markers m JOIN canaries c ON c.core = m.core WHERE m.notified = 0 AND NOT (c.sensor = m.sensor AND c.session = m.session)',
+      ),
+      notify: p('UPDATE markers SET notified = 1 WHERE core = ? AND sensor = ? AND session = ?'),
+    };
+  }
+
+  close(): void {
+    this.db.close();
+  }
+
+  // --- sensors ---------------------------------------------------------------------
+
+  state(name: string): SensorState {
+    this.st.ensureState!.run(name);
+    const r = this.st.getState!.get(name) as Row;
+    return {
+      name,
+      epoch: (r.epoch as string | null) ?? null,
+      cursor: Number(r.cursor ?? 0),
+      health: json(r.health),
+      lastOk: r.last_ok == null ? null : Number(r.last_ok),
+      lastError: (r.last_error as string | null) ?? null,
+      lastErrorAt: r.last_error_at == null ? null : Number(r.last_error_at),
+    };
+  }
+
+  setCursor(name: string, epoch: string, cursor: number): void {
+    this.st.ensureState!.run(name);
+    this.st.setCursor!.run(epoch, cursor, name);
+  }
+
+  setHealth(name: string, health: Record<string, unknown>, at: number): void {
+    this.st.ensureState!.run(name);
+    this.st.setHealth!.run(JSON.stringify(health), at, name);
+  }
+
+  setError(name: string, message: string, at: number): void {
+    this.st.ensureState!.run(name);
+    this.st.setError!.run(message.slice(0, 500), at, name);
+  }
+
+  // --- sessions --------------------------------------------------------------------
+
+  getSession(sensor: string, id: string): StoredSession | undefined {
+    const r = this.st.getSession!.get(sensor, id) as Row | undefined;
+    return r ? toSession(r) : undefined;
+  }
+
+  putSession(s: Omit<StoredSession, 'extra'> & { extra?: Record<string, unknown> | null }): void {
+    this.st.putSession!.run(
+      s.sensor,
+      s.id,
+      JSON.stringify(s.summary),
+      s.extra ? JSON.stringify(s.extra) : null,
+      s.category,
+      s.ip,
+      s.createdAt,
+      s.lastSeen,
+      s.tokens,
+      s.reqNext,
+      s.canaryReuse,
+    );
+  }
+
+  listSessions(opts: { sensor?: string; category?: string; limit?: number } = {}): StoredSession[] {
+    const where: string[] = [];
+    const args: (string | number)[] = [];
+    if (opts.sensor) {
+      where.push('sensor = ?');
+      args.push(opts.sensor);
+    }
+    if (opts.category) {
+      where.push('category = ?');
+      args.push(opts.category);
+    }
+    const limit = Math.min(Math.max(1, Math.floor(opts.limit ?? 100)), 1000);
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM sessions ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY last_seen DESC LIMIT ?`,
+      )
+      .all(...args, limit) as Row[];
+    return rows.map(toSession);
+  }
+
+  addRequests(sensor: string, session: string, from: number, reqs: { ts: number }[]): void {
+    reqs.forEach((r, i) =>
+      this.st.putRequest!.run(sensor, session, from + i, r.ts, JSON.stringify(r)),
+    );
+    const last = from + reqs.length;
+    this.st.trimRequests!.run(sensor, session, last - MAX_REQUESTS_PER_SESSION);
+  }
+
+  requests(
+    sensor: string,
+    session: string,
+    limit = MAX_REQUESTS_PER_SESSION,
+  ): Record<string, unknown>[] {
+    return (this.st.requests!.all(sensor, session, limit) as Row[]).map((r) => ({
+      idx: Number(r.idx),
+      ...json(r.data),
+    }));
+  }
+
+  // --- events ----------------------------------------------------------------------
+
+  addEvent(e: Omit<HubEvent, 'seq'>): void {
+    this.st.addEvent!.run(e.ts, e.sensor, e.session, e.type, e.category, JSON.stringify(e.data));
+    if (++this.inserts % 1000 === 0) this.st.trimEvents!.run(MAX_EVENTS);
+  }
+
+  events(after: number, limit: number): HubEvent[] {
+    return (this.st.events!.all(after, limit) as Row[]).map(toEvent);
+  }
+
+  latestEvents(limit: number): HubEvent[] {
+    return (this.st.latestEvents!.all(limit) as Row[]).map(toEvent);
+  }
+
+  lastSeq(): number {
+    const r = this.db.prepare('SELECT COALESCE(MAX(seq), 0) AS n FROM events').get() as Row;
+    return Number(r.n);
+  }
+
+  // --- canaries and links ----------------------------------------------------------
+
+  putCanary(sensor: string, session: string, c: Record<string, unknown>): void {
+    if (typeof c.core !== 'string') return;
+    this.st.putCanary!.run(
+      c.core,
+      sensor,
+      session,
+      String(c.kind ?? ''),
+      String(c.token ?? ''),
+      typeof c.path === 'string' ? c.path : null,
+      Number(c.issuedAt ?? 0),
+    );
+  }
+
+  canariesOf(sensor: string, session: string): Record<string, unknown>[] {
+    return (this.st.canariesOf!.all(sensor, session) as Row[]).map((r) => ({
+      core: r.core,
+      kind: r.kind,
+      token: r.token,
+      path: r.path,
+      issuedAt: Number(r.issued_at),
+    }));
+  }
+
+  putMarkers(sensor: string, session: string, cores: unknown[]): void {
+    for (const c of cores) if (typeof c === 'string') this.st.putMarker!.run(c, sensor, session);
+  }
+
+  /** Every place a canary issued to one session was presented by another session. */
+  links(): Link[] {
+    return (this.st.links!.all() as Row[]).map(toLink);
+  }
+
+  /** Links formed since the last call (whichever side was synced last). */
+  takeNewLinks(): Link[] {
+    const out = (this.st.newLinks!.all() as Row[]).map(toLink);
+    for (const l of out) this.st.notify!.run(l.core, l.seenOn.sensor, l.seenOn.id);
+    return out;
+  }
+
+  // --- aggregates ------------------------------------------------------------------
+
+  sensorCounts(sensor: string): {
+    byCategory: Record<string, number>;
+    sessions: number;
+    tokens: number;
+    lastSeen: number | null;
+  } {
+    const rows = this.db
+      .prepare(
+        'SELECT category, COUNT(*) AS n, SUM(tokens) AS t, MAX(last_seen) AS l FROM sessions WHERE sensor = ? GROUP BY category',
+      )
+      .all(sensor) as Row[];
+    const byCategory: Record<string, number> = {};
+    let sessions = 0;
+    let tokens = 0;
+    let lastSeen: number | null = null;
+    for (const r of rows) {
+      byCategory[String(r.category)] = Number(r.n);
+      sessions += Number(r.n);
+      tokens += Number(r.t ?? 0);
+      if (r.l != null) lastSeen = Math.max(lastSeen ?? 0, Number(r.l));
+    }
+    return { byCategory, sessions, tokens, lastSeen };
+  }
+
+  /** Requests per hour for the last `hours` hours (oldest first). */
+  hourly(sensor: string, now: number, hours = 48): number[] {
+    const H = 3_600_000;
+    const end = Math.floor(now / H);
+    const start = end - hours + 1;
+    const rows = this.db
+      .prepare(
+        'SELECT ts / 3600000 AS h, COUNT(*) AS n FROM requests WHERE sensor = ? AND ts >= ? GROUP BY h',
+      )
+      .all(sensor, start * H) as Row[];
+    const out = new Array<number>(hours).fill(0);
+    for (const r of rows) {
+      const i = Math.floor(Number(r.h)) - start;
+      if (i >= 0 && i < hours) out[i]! += Number(r.n);
+    }
+    return out;
+  }
+
+  /** New sessions per day by category, and tokens per day (by last activity), per sensor. */
+  daily(
+    now: number,
+    days: number,
+    sensor?: string,
+  ): {
+    day: string;
+    byCategory: Record<string, number>;
+    bySensor: Record<string, number>;
+    tokens: number;
+  }[] {
+    const D = 86_400_000;
+    const start = (Math.floor(now / D) - days + 1) * D;
+    const filter = sensor ? 'AND sensor = ?' : '';
+    const args = sensor ? [start, sensor] : [start];
+    const created = this.db
+      .prepare(
+        `SELECT created_at / ${D} AS d, category, sensor, COUNT(*) AS n FROM sessions WHERE created_at >= ? ${filter} GROUP BY d, category, sensor`,
+      )
+      .all(...args) as Row[];
+    const tokens = this.db
+      .prepare(
+        `SELECT last_seen / ${D} AS d, SUM(tokens) AS t FROM sessions WHERE last_seen >= ? ${filter} GROUP BY d`,
+      )
+      .all(...args) as Row[];
+    const out = Array.from({ length: days }, (_, i) => ({
+      day: new Date(start + i * D).toISOString().slice(0, 10),
+      byCategory: {} as Record<string, number>,
+      bySensor: {} as Record<string, number>,
+      tokens: 0,
+    }));
+    const at = (d: unknown) => out[Math.floor(Number(d)) - Math.floor(start / D)];
+    for (const r of created) {
+      const o = at(r.d);
+      if (!o) continue;
+      o.byCategory[String(r.category)] = (o.byCategory[String(r.category)] ?? 0) + Number(r.n);
+      o.bySensor[String(r.sensor)] = (o.bySensor[String(r.sensor)] ?? 0) + Number(r.n);
+    }
+    for (const r of tokens) {
+      const o = at(r.d);
+      if (o) o.tokens += Number(r.t ?? 0);
+    }
+    return out;
+  }
+}

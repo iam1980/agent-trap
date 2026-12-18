@@ -51,6 +51,9 @@ describe('no fake canary alerts from random text', () => {
     ).toHaveLength(0);
     const s = (await trap.getSession((await trap.storage.listSessions())[0]!.id))!;
     expect(s.signals.canaryReuse).toBe(0);
+    expect(s.markersSeen).toEqual([]);
+    // Kept aside (unscored) so a fleet hub can match it to another trap's issue.
+    expect(s.foreignCores).toEqual([core]);
   });
 
   it('random base32 headers on a real route never alert', { timeout: 30_000 }, async () => {

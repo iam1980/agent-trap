@@ -169,6 +169,11 @@ export interface SessionRecord {
   canaries: string[];
   /** Breadcrumb/canary cores this session has presented (deduped, bounded). */
   markersSeen: string[];
+  /**
+   * Valid canary cores whose session is not in this store: with a secret shared across
+   * a fleet, credentials issued by another trap. Not scored here; the fleet hub matches them.
+   */
+  foreignCores?: string[];
   captures: Capture[];
   score: Score;
   alerts: string[];
