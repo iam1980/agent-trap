@@ -161,6 +161,38 @@ describe('fleet hub API', () => {
   });
 });
 
+describe('request port behind a TLS proxy', () => {
+  it('logs 443 when a trusted proxy says the client used https, 80 otherwise', async () => {
+    const { base, admin } = await start({ AGENT_TRAP_TRUST_PROXY: '127.0.0.1/32' });
+    // Caddy passes the client's Host through unchanged: a bare name, no port.
+    const send = (headers: Record<string, string>) =>
+      new Promise<void>((ok, bad) =>
+        http
+          .get(`${base}/.env`, { headers: { host: 'staging.example.net', ...headers } }, (res) => {
+            res.resume();
+            res.on('end', ok);
+          })
+          .on('error', bad),
+      );
+    await send({ 'x-forwarded-proto': 'https', 'x-forwarded-for': '198.51.100.9' });
+    await send({ 'x-forwarded-for': '198.51.100.10' });
+    const h = { authorization: 'Bearer dashboard-token-0123456789' };
+    const list = (await (await fetch(`${admin}/api/sessions`, { headers: h })).json()) as {
+      id: string;
+      ip: string;
+    }[];
+    const portOf = async (ip: string) => {
+      const id = list.find((s) => s.ip === ip)!.id;
+      const d = (await (await fetch(`${admin}/api/sessions/${id}`, { headers: h })).json()) as {
+        session: { requests: { port?: number }[] };
+      };
+      return d.session.requests[0]!.port;
+    };
+    expect(await portOf('198.51.100.9')).toBe(443);
+    expect(await portOf('198.51.100.10')).toBe(80);
+  });
+});
+
 describe('sinks wired from env', () => {
   it('delivers a signed webhook alert with a dashboard link when the trap is hit', async () => {
     const got: { headers: http.IncomingHttpHeaders; body: string }[] = [];

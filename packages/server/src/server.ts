@@ -188,6 +188,18 @@ export async function startServer(
       // which a Fetch Request rejects.
       url.username = '';
       url.password = '';
+      // Behind a trusted TLS terminator (the VPS Caddy), keep the scheme the client used so
+      // the request is logged on 443, not on the proxy's plain-HTTP hop.
+      const proto = String(req.headers['x-forwarded-proto'] ?? '')
+        .split(',')[0]
+        ?.trim()
+        .toLowerCase();
+      if (
+        proto === 'https' &&
+        forwardingTrusted(req.socket.remoteAddress, req.headers, trusted, explicitProxy)
+      ) {
+        url.protocol = 'https:';
+      }
     } catch {
       res.writeHead(400).end();
       return;
