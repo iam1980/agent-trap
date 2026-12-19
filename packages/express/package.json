@@ -1,6 +1,6 @@
 {
   "name": "@agent-trap/express",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "description": "agent-trap middleware for Express and Connect.",
   "license": "Apache-2.0",
   "author": "agent-trap contributors",
