@@ -249,6 +249,8 @@ function toLink(r: Row): Link {
   };
 }
 
+const KIND_CATEGORY: Record<string, string> = { AGENT: 'ai-agent', SCANNER: 'scanner' };
+
 export class HubStore {
   readonly db: DatabaseSync;
   private readonly st: Record<string, StatementSync>;
@@ -453,8 +455,26 @@ export class HubStore {
     return (this.st.events!.all(after, limit) as Row[]).map(toEvent);
   }
 
-  latestEvents(limit: number): HubEvent[] {
-    return (this.st.latestEvents!.all(limit) as Row[]).map(toEvent);
+  /**
+   * Newest events, newest first. `kind` is a Live-feed chip (AGENT, SCANNER, CANARY, CAPTURE):
+   * filtering here, not in the browser, keeps rare events reachable under a flood of scanner noise.
+   */
+  latestEvents(limit: number, filter: { sensor?: string; kind?: string } = {}): HubEvent[] {
+    const where: string[] = [];
+    const args: (string | number)[] = [];
+    if (filter.sensor) {
+      where.push('sensor = ?');
+      args.push(filter.sensor);
+    }
+    const cat = filter.kind ? KIND_CATEGORY[filter.kind] : undefined;
+    if (cat) {
+      where.push("category = ? AND type NOT IN ('canary.reused', 'capture', 'sensor.reset')");
+      args.push(cat);
+    } else if (filter.kind === 'CANARY') where.push("type = 'canary.reused'");
+    else if (filter.kind === 'CAPTURE') where.push("type = 'capture'");
+    if (!where.length) return (this.st.latestEvents!.all(limit) as Row[]).map(toEvent);
+    const sql = `SELECT * FROM events WHERE ${where.join(' AND ')} ORDER BY seq DESC LIMIT ?`;
+    return (this.db.prepare(sql).all(...args, limit) as Row[]).map(toEvent);
   }
 
   lastSeq(): number {

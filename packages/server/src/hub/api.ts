@@ -225,7 +225,12 @@ export function createHubHandler(opts: HubApiOptions) {
       const latest = url.searchParams.get('after') === null;
       if (latest)
         return respond(200, {
-          events: store.latestEvents(limit).reverse(),
+          events: store
+            .latestEvents(limit, {
+              sensor: (url.searchParams.get('sensor') ?? '').slice(0, 64),
+              kind: (url.searchParams.get('kind') ?? '').slice(0, 16),
+            })
+            .reverse(),
           lastSeq: store.lastSeq(),
         });
       const after = num('after', 0, Number.MAX_SAFE_INTEGER);

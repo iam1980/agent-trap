@@ -318,3 +318,24 @@ describe('hub sensors.json', () => {
     expect(JSON.parse(readFileSync(join(dir, 'sensors.json'), 'utf8'))).toEqual({ sensors: [] });
   });
 });
+
+describe('hub live feed filters', () => {
+  it('finds the newest events of a kind even under a flood of other events', async () => {
+    const { HubStore } = await import('../src/hub/store.js');
+    const store = new HubStore(join(mkdtempSync(join(tmpdir(), 'agent-trap-hub-ev-')), 'hub.db'));
+    const ev = (sensor: string, type: string, category: string) =>
+      store.addEvent({ ts: Date.now(), sensor, session: 's', type, category, data: {} });
+    ev('alpha', 'session.new', 'ai-agent');
+    ev('bravo', 'capture', 'ai-agent');
+    for (let i = 0; i < 500; i++) ev(i % 2 ? 'alpha' : 'bravo', 'request', 'scanner');
+
+    expect(store.latestEvents(300).some((e) => e.category === 'ai-agent')).toBe(false);
+    const agents = store.latestEvents(300, { kind: 'AGENT' });
+    expect(agents.map((e) => [e.sensor, e.type])).toEqual([['alpha', 'session.new']]);
+    expect(store.latestEvents(300, { kind: 'CAPTURE' }).map((e) => e.sensor)).toEqual(['bravo']);
+    expect(store.latestEvents(300, { kind: 'AGENT', sensor: 'bravo' })).toEqual([]);
+    expect(store.latestEvents(10, { sensor: 'alpha' }).every((e) => e.sensor === 'alpha')).toBe(
+      true,
+    );
+  });
+});

@@ -980,6 +980,31 @@
       if (filter.sensor && e.sensor !== filter.sensor) return false;
       return filter.kind === 'ALL' || eventKind(e) === filter.kind;
     }
+    // The feed holds the newest events of every kind; a filter backfills its own newest 300
+    // from the hub, so a rare agent visit is not lost behind hours of scanner noise.
+    function backfill() {
+      if (filter.kind === 'ALL' && !filter.sensor) return;
+      var q = 'api/events?limit=300&kind=' + encodeURIComponent(filter.kind);
+      if (filter.sensor) q += '&sensor=' + encodeURIComponent(filter.sensor);
+      var want = filter.kind + '|' + filter.sensor;
+      api(q)
+        .then(function (r) {
+          if (gen !== state.gen || want !== filter.kind + '|' + filter.sensor) return;
+          var seen = {};
+          events.forEach(function (e) {
+            seen[e.seq] = true;
+          });
+          var extra = r.events.filter(function (e) {
+            return !seen[e.seq];
+          });
+          if (!extra.length) return;
+          events = events.concat(extra).sort(function (a, b) {
+            return a.seq - b.seq;
+          });
+          redraw();
+        })
+        .catch(function () {});
+    }
     function drawChips() {
       fill(
         chipsEl,
@@ -993,6 +1018,7 @@
               filter.kind = k;
               drawChips();
               redraw();
+              backfill();
             },
           });
         }),
@@ -1263,6 +1289,7 @@
           pref('hub.live.sensor', sel.value);
           selected = null;
           redraw();
+          backfill();
         });
         setPaused(false);
         drawChips();
@@ -1295,6 +1322,7 @@
         if (!r || gen !== state.gen) return;
         events = r.events;
         redraw();
+        backfill();
         var after = r.lastSeq;
         (function poll() {
           if (gen !== state.gen) return;
