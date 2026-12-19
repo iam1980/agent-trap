@@ -15,6 +15,8 @@ export interface PageContext {
   rng: Rng;
   seed: string;
   path: string;
+  /** Host the client asked for (an IP for internet-wide scanners). */
+  host?: string;
   query: URLSearchParams;
   method: string;
   /** Parsed form/JSON body fields (strings only), if any. */

@@ -104,6 +104,13 @@ describe('IIS cookieless-session exploit probes', () => {
     expect(r.status).toBe(200);
     expect(r.body).toMatch(/^NEMESIIS-RCE:WIN-[A-Z0-9]{11}$/);
     expect(r.res!.headers.get('x-nemesiis')).toBe('93f55699');
+    // Stable for one host, different across hosts (traps on other addresses).
+    const again = await hit(trap, { ip: '198.51.100.20', ua: 'curl/8' }, probe);
+    expect(again.body).toBe(r.body);
+    const other = await trap.handle(new Request(`https://192.0.2.44${probe}`), {
+      ip: '203.0.113.14',
+    });
+    expect(await other!.text()).not.toBe(r.body);
     const plain = await hit(
       trap,
       { ip: '203.0.113.13', ua: 'Mozilla/5.0' },

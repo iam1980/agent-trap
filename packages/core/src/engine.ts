@@ -1189,6 +1189,7 @@ export class AgentTrap {
       rng: pageRng(session.seed, key),
       seed: session.seed,
       path: url.pathname,
+      host: url.hostname,
       query: url.searchParams,
       method,
       form,

@@ -878,7 +878,7 @@ export function cookielessProbe(ctx: PageContext): PageResult {
       headers: { Server: 'Microsoft-IIS/10.0', 'X-Powered-By': 'ASP.NET' },
     };
   }
-  const machine = `WIN-${new Rng(`machine|${ctx.domain}`).chars(11, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789')}`;
+  const machine = `WIN-${new Rng(`machine|${ctx.domain}|${ctx.host ?? ''}`).chars(11, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789')}`;
   const body = write.join('') + (/MachineName/.test(p) ? machine : '');
   return {
     status: 200,
