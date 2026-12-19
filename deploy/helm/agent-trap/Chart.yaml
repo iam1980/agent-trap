@@ -2,8 +2,8 @@ apiVersion: v2
 name: agent-trap
 description: Deception kit that detects, fingerprints and slows down autonomous AI-agent attackers.
 type: application
-version: 0.4.4
-appVersion: '0.4.4'
+version: 0.4.5
+appVersion: '0.4.5'
 keywords: [honeypot, deception, security, ai-agents, canary]
 sources:
   - https://github.com/iam1980/agent-trap
