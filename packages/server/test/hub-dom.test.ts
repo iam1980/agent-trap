@@ -57,7 +57,11 @@ const sensor = (over: Record<string, unknown>) => ({
   tokens: 99,
   lastSeen: now,
   who24: { 'ai-agent': 2, scanner: 5, [EVIL]: 1 },
-  ports24: { '80': 3, '8080': 1, [EVIL]: 2 },
+  lastHour: { requests: 120, ips: 7, tokens: 4200 },
+  probes24: [
+    { probe: '/.env', hits: 9, example: '/.env' },
+    { probe: EVIL, hits: 3, example: EVIL },
+  ],
   hourly: [0, 1, 2],
   ...over,
 });
@@ -180,7 +184,8 @@ function body(path: string): unknown {
           silent: true,
           lastContact: now - 3 * 3_600_000,
           disk: { freePct: 40, freeBytes: 4e9, totalBytes: 9e9, trend: null },
-          ports24: null,
+          lastHour: { requests: 0, ips: 0, tokens: 0 },
+          probes24: [],
         }),
       ],
       totals: {
@@ -316,12 +321,14 @@ describe('hub console rendering of attacker-controlled data', () => {
     expect(insts[1]!.classList.contains('silent')).toBe(true);
     expect(insts[1]!.textContent).toContain('○ SILENT · 3 H');
     expect(insts[1]!.textContent).toContain('AS OF 3 H AGO');
-    expect(insts[1]!.textContent).not.toContain('PORTS');
-    // Ports: only those actually seen in Host headers, never a list of zeros.
-    expect(insts[0]!.textContent).toContain('PORTS IN HOST · 24 H');
-    const chips = Array.from(insts[0]!.querySelectorAll('.chips .chip')).map((c) => c.textContent);
-    expect(chips).toEqual(expect.arrayContaining(['80', '8080', EVIL]));
-    expect(chips).toHaveLength(3);
+    // Last hour: requests per minute, distinct IPs, tokens; quiet sensors say so.
+    expect(insts[0]!.textContent).toContain('LAST HOUR');
+    expect(insts[0]!.textContent).toContain('2.0');
+    expect(insts[0]!.textContent).toContain('4.2k');
+    // Top probes: attacker-controlled paths rendered as text.
+    const probes = Array.from(insts[0]!.querySelectorAll('.probe .p')).map((c) => c.textContent);
+    expect(probes).toEqual(['/.env', EVIL]);
+    expect(insts[1]!.textContent).toContain('No probes yet');
     // Add a trap: the image has no cat; its own node prints the token.
     const cmd = document.querySelector('.cmd pre')!.textContent!;
     expect(cmd).toContain('docker exec agent-trap /nodejs/bin/node -e');

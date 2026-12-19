@@ -513,11 +513,8 @@
         })
         .concat([1]),
     );
-    var ports = s.ports24
-      ? Object.keys(s.ports24).sort(function (a, b) {
-          return Number(a) - Number(b);
-        })
-      : [];
+    var hr = s.lastHour || { requests: 0, ips: 0, tokens: 0 };
+    var probes = s.probes24 || [];
     return h(
       'a',
       {
@@ -564,29 +561,42 @@
         h('span', { class: 'k', text: 'REQUESTS · 48 H' }),
         bars48(s.hourly || []),
       ),
-      ports.length
-        ? h(
-            'span',
-            { class: 'stack' },
-            h('span', {
-              class: 'k',
-              title:
-                'Ports named in the Host header of requests in the last 24 h (80 when none is named)',
-              text: 'PORTS IN HOST · 24 H',
-            }),
-            h(
+      h(
+        'span',
+        { class: 'stack' },
+        h('span', { class: 'k', text: 'LAST HOUR' }),
+        h(
+          'span',
+          { class: 'pace' },
+          [
+            [(num(hr.requests) / 60).toFixed(1), 'REQ/MIN', num(hr.requests) + ' requests'],
+            [num(hr.ips).toLocaleString(), 'IPS', 'Distinct client addresses'],
+            [hr.tokens ? compact(hr.tokens) : '0', 'TOKENS', 'Attacker tokens burned'],
+          ].map(function (x) {
+            return h(
               'span',
-              { class: 'chips' },
-              ports.map(function (p) {
-                return h('span', {
-                  class: 'chip on',
-                  title: num(s.ports24[p]).toLocaleString() + ' requests',
-                  text: p,
-                });
-              }),
-            ),
-          )
-        : null,
+              { class: 'pv', title: x[2] },
+              h('b', { text: x[0] }),
+              h('span', { class: 'k', text: x[1] }),
+            );
+          }),
+        ),
+      ),
+      h(
+        'span',
+        { class: 'stack' },
+        h('span', { class: 'k', text: 'TOP PROBES · 24 H' }),
+        probes.length
+          ? probes.map(function (p) {
+              return h(
+                'span',
+                { class: 'probe', title: str(p.example) },
+                h('span', { class: 'p', text: str(p.probe) }),
+                h('span', { class: 'n', text: num(p.hits).toLocaleString() }),
+              );
+            })
+          : h('span', { class: 'muted', text: 'No probes yet' }),
+      ),
       h(
         'span',
         { class: 'stack' },

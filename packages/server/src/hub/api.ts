@@ -14,6 +14,7 @@ export { actorGroups } from './actors.js';
 /** A sensor counts as online if its health answered within this window. */
 export const ONLINE_MS = 90_000;
 const MAX_WAIT_MS = 30_000;
+const HOUR = 3_600_000;
 const DAY = 86_400_000;
 
 export interface HubApiOptions {
@@ -68,7 +69,6 @@ export function createHubHandler(opts: HubApiOptions) {
     const counts = store.sensorCounts(cfg.name);
     const version = versionOf(st.health);
     const trend = store.diskTrend(cfg.name, t);
-    const ports = store.ports(cfg.name, t - DAY);
     const contact = st.lastContact ?? st.lastOk;
     return {
       name: cfg.name,
@@ -96,7 +96,8 @@ export function createHubHandler(opts: HubApiOptions) {
       cursor: st.cursor,
       ...counts,
       who24: store.activeByCategory(cfg.name, t - DAY),
-      ports24: Object.keys(ports).length ? ports : null,
+      lastHour: store.activitySince(cfg.name, t - HOUR),
+      probes24: store.topProbes(cfg.name, t - DAY, 3),
       hourly: store.hourly(cfg.name, t, 48),
     };
   }

@@ -100,16 +100,20 @@ describe('fleet hub', { timeout: 20_000 }, () => {
     });
     expect(fleet.sensors.map((s) => s.name)).toEqual(['alpha', 'bravo']);
     expect(fleet.sensors[0]!.health!.disk!.freePct).toBeGreaterThanOrEqual(0);
-    // Instrument data: who came in the last 24 h and which Host-header ports they named.
+    // Instrument data: who came in the last 24 h, the last hour's pace and the top probes.
     const alpha = fleet.sensors[0] as unknown as {
       who24: Record<string, number>;
-      ports24: Record<string, number> | null;
+      lastHour: { requests: number; ips: number; tokens: number };
+      probes24: { probe: string; hits: number }[];
       lastContact: number;
       tokenSet: boolean;
       disk: { freePct: number; trend: unknown };
     };
     expect(Object.values(alpha.who24).reduce((x, y) => x + y, 0)).toBe(1);
-    expect(alpha.ports24).toEqual({ [new URL(a.base).port]: 1 });
+    expect(alpha.lastHour.requests).toBe(1);
+    expect(alpha.lastHour.ips).toBe(1);
+    expect(alpha.lastHour.tokens).toBeGreaterThan(0);
+    expect(alpha.probes24).toEqual([{ probe: '/.env', hits: 1, example: '/.env' }]);
     expect(alpha.lastContact).toBeGreaterThan(Date.now() - 60_000);
     expect(alpha.tokenSet).toBe(true);
     expect(alpha.disk.trend).toBeNull(); // not enough history yet
@@ -337,5 +341,18 @@ describe('hub live feed filters', () => {
     expect(store.latestEvents(10, { sensor: 'alpha' }).every((e) => e.sensor === 'alpha')).toBe(
       true,
     );
+  });
+});
+
+describe('hub probe labels', () => {
+  it('keeps short paths and folds exploit payloads to their first segment', async () => {
+    const { probeLabel } = await import('../src/hub/store.js');
+    expect(probeLabel('/.env')).toBe('/.env');
+    expect(probeLabel('/etc/passwd')).toBe('/etc/passwd');
+    expect(
+      probeLabel("/rdweb/(X(A))/:%E2%80%9D,1)%E2%80%A8%23If%20P=0%E2%80%A8End%20Sub'93f55699/..."),
+    ).toBe('/rdweb/…');
+    expect(probeLabel('/a/' + 'x'.repeat(60))).toBe('/a/…');
+    expect(probeLabel('/%E0%A4%A')).toBe('/%E0%A4%A'); // undecodable: kept as is
   });
 });

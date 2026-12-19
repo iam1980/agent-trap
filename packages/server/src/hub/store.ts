@@ -59,6 +59,14 @@ CREATE TABLE IF NOT EXISTS sessions (
 );
 CREATE INDEX IF NOT EXISTS sessions_last_seen ON sessions(last_seen);
 CREATE INDEX IF NOT EXISTS sessions_created ON sessions(created_at);
+-- Tokens each sensor's sessions gained, per minute of the session's last activity: the
+-- "tokens per hour" rate without asking the traps for anything new.
+CREATE TABLE IF NOT EXISTS token_ticks (
+  sensor TEXT NOT NULL,
+  minute INTEGER NOT NULL,
+  tokens INTEGER NOT NULL,
+  PRIMARY KEY (sensor, minute)
+);
 CREATE TABLE IF NOT EXISTS requests (
   sensor TEXT NOT NULL,
   session TEXT NOT NULL,
@@ -251,6 +259,26 @@ function toLink(r: Row): Link {
 
 const KIND_CATEGORY: Record<string, string> = { AGENT: 'ai-agent', SCANNER: 'scanner' };
 
+/** A short, stable name for a probed path: exploit-sized paths fold to their first segment. */
+export function probeLabel(path: string): string {
+  let p = path;
+  try {
+    p = decodeURIComponent(path);
+  } catch {
+    /* keep raw */
+  }
+  if (p.length <= 40 && !/[()<>{}'"\\\s]/.test(p)) return p;
+  const first = p.split('/').filter(Boolean)[0] ?? '';
+  return (
+    '/' +
+    first
+      .slice(0, 30)
+      .replace(/[^\w.@~-].*$/, '')
+      .toLowerCase() +
+    '/…'
+  );
+}
+
 export class HubStore {
   readonly db: DatabaseSync;
   private readonly st: Record<string, StatementSync>;
@@ -266,7 +294,19 @@ export class HubStore {
     this.db.exec(
       'PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;',
     );
+    const hadTicks = !!this.db
+      .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'token_ticks'")
+      .get();
     this.db.exec(SCHEMA);
+    // Hub databases from before token_ticks: credit each recent session's tokens to its last
+    // minute, so the hourly rate is not blank until new tokens arrive.
+    if (!hadTicks)
+      this.db
+        .prepare(
+          'INSERT INTO token_ticks (sensor, minute, tokens) SELECT sensor, last_seen / 60000, SUM(tokens) ' +
+            'FROM sessions WHERE last_seen >= ? AND tokens > 0 GROUP BY sensor, last_seen / 60000',
+        )
+        .run(Date.now() - 2 * 86_400_000);
     // Hub databases from 0.4.1 lack these columns.
     const cols = (this.db.prepare('PRAGMA table_info(sensor_state)').all() as Row[]).map((r) =>
       String(r.name),
@@ -288,6 +328,12 @@ export class HubStore {
         'SELECT ts, free_bytes FROM health_samples WHERE sensor = ? AND ts >= ? ORDER BY ts',
       ),
       trimSamples: p('DELETE FROM health_samples WHERE ts < ?'),
+      sessionTokens: p('SELECT tokens FROM sessions WHERE sensor = ? AND id = ?'),
+      addTicks: p(
+        'INSERT INTO token_ticks (sensor, minute, tokens) VALUES (?, ?, ?) ' +
+          'ON CONFLICT(sensor, minute) DO UPDATE SET tokens = tokens + excluded.tokens',
+      ),
+      trimTicks: p('DELETE FROM token_ticks WHERE minute < ?'),
       setError: p('UPDATE sensor_state SET last_error = ?, last_error_at = ? WHERE name = ?'),
       getSession: p('SELECT * FROM sessions WHERE sensor = ? AND id = ?'),
       putSession: p(
@@ -370,6 +416,7 @@ export class HubStore {
     if (last != null && at - Number(last) < SAMPLE_EVERY_MS) return;
     this.st.addSample!.run(name, at, Math.round(freeBytes), Math.round(totalBytes));
     this.st.trimSamples!.run(at - 2 * TREND_WINDOW_MS);
+    this.st.trimTicks!.run(Math.floor((at - 2 * 86_400_000) / 60_000));
   }
 
   diskTrend(name: string, now: number): DiskTrend | undefined {
@@ -390,6 +437,9 @@ export class HubStore {
   }
 
   putSession(s: Omit<StoredSession, 'extra'> & { extra?: Record<string, unknown> | null }): void {
+    const prev = this.st.sessionTokens!.get(s.sensor, s.id) as Row | undefined;
+    const gained = s.tokens - (prev ? Number(prev.tokens) : 0);
+    if (gained > 0) this.st.addTicks!.run(s.sensor, Math.floor(s.lastSeen / 60_000), gained);
     this.st.putSession!.run(
       s.sensor,
       s.id,
@@ -624,17 +674,46 @@ export class HubStore {
     return out;
   }
 
-  /** Requests per Host-header port in the window (requests from traps that record it). */
-  ports(sensor: string, since: number): Record<string, number> {
-    const out: Record<string, number> = {};
-    for (const r of this.db
+  /** Requests, distinct client IPs and tokens gained since `since`, for one sensor. */
+  activitySince(sensor: string, since: number): { requests: number; ips: number; tokens: number } {
+    const r = this.db
       .prepare(
-        "SELECT json_extract(data, '$.port') AS port, COUNT(*) AS n FROM requests " +
-          "WHERE sensor = ? AND ts >= ? AND json_extract(data, '$.port') IS NOT NULL GROUP BY port",
+        'SELECT COUNT(*) AS n, COUNT(DISTINCT s.ip) AS ips FROM requests r ' +
+          'LEFT JOIN sessions s ON s.sensor = r.sensor AND s.id = r.session WHERE r.sensor = ? AND r.ts >= ?',
       )
-      .all(sensor, since) as Row[])
-      out[String(r.port)] = Number(r.n);
-    return out;
+      .get(sensor, since) as Row;
+    const t = this.db
+      .prepare(
+        'SELECT COALESCE(SUM(tokens), 0) AS t FROM token_ticks WHERE sensor = ? AND minute >= ?',
+      )
+      .get(sensor, Math.floor(since / 60_000)) as Row;
+    return { requests: Number(r.n), ips: Number(r.ips), tokens: Number(t.t) };
+  }
+
+  /**
+   * The most-hit probe paths since `since`, skipping the home page and favicon. Long exploit
+   * payloads are folded to their first segment, so one kit's variants count together.
+   */
+  topProbes(
+    sensor: string,
+    since: number,
+    n = 3,
+  ): { probe: string; hits: number; example: string }[] {
+    const rows = this.db
+      .prepare(
+        "SELECT json_extract(data, '$.path') AS path, COUNT(*) AS n FROM requests WHERE sensor = ? AND ts >= ? " +
+          "AND json_extract(data, '$.path') NOT IN ('/', '/favicon.ico') GROUP BY path ORDER BY n DESC LIMIT 500",
+      )
+      .all(sensor, since) as Row[];
+    const by = new Map<string, { probe: string; hits: number; example: string }>();
+    for (const r of rows) {
+      const path = String(r.path ?? '');
+      const probe = probeLabel(path);
+      const o = by.get(probe) ?? { probe, hits: 0, example: path.slice(0, 300) };
+      o.hits += Number(r.n);
+      by.set(probe, o);
+    }
+    return [...by.values()].sort((a, b) => b.hits - a.hits).slice(0, n);
   }
 
   /** Sessions first seen and tokens of sessions active since `since`, fleet-wide. */

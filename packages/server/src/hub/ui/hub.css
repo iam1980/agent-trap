@@ -374,6 +374,34 @@
 .mix .n {
   text-align: right;
 }
+.pace {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.pace .pv {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.pace b {
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+.probe {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+}
+.probe .p {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.probe .n {
+  text-align: right;
+}
 .hbar {
   position: relative;
   display: block;
