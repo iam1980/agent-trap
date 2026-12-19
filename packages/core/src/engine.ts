@@ -108,6 +108,7 @@ const SCAN_HEADERS = [
   'x-auth-token',
   'proxy-authorization',
   'referer',
+  'mcp-session-id',
 ];
 
 function randomSecret(random: () => number): string {

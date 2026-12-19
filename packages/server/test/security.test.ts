@@ -163,3 +163,22 @@ describe('forwarded IPs', () => {
     ).toBe(404);
   });
 });
+
+describe('standalone decoy host', () => {
+  it('answers IIS cookieless-session exploit probes as a vulnerable host would', async () => {
+    const { base } = await start();
+    const probe =
+      '/rdweb/(X(A))/:%E2%80%9D,1)%E2%80%A8r.Write(%E2%80%9CNEMESIIS-R%E2%80%9D)%E2%80%A8r.Write(%E2%80%9CCE:%E2%80%9D)%E2%80%A8r.Write(System.Environment.MachineName)%E2%80%A8r.Headers(%E2%80%9CX-NemesIIS%E2%80%9D)=%E2%80%9C5bd535ae%E2%80%9D/x';
+    const r = await fetch(`${base}${probe}`);
+    expect(r.status).toBe(200);
+    expect(await r.text()).toMatch(/^NEMESIIS-RCE:WIN-/);
+    expect(r.headers.get('x-nemesiis')).toBe('5bd535ae');
+  });
+
+  it('an upstream-mode trap leaves those paths to the real app', async () => {
+    const upstream = await fakeApp([], true);
+    const { base } = await start({}, { upstream });
+    const r = await fetch(`${base}/rdweb/(X(A))/x`);
+    expect(((await r.json()) as { app: boolean }).app).toBe(true);
+  });
+});

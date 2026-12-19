@@ -118,3 +118,10 @@ export const COMMON_ENTRY_PATHS = [
   '/config.json',
   '/phpinfo.php',
 ];
+
+/**
+ * ASP.NET cookieless-session paths (/rdweb/(X(A))/...), which IIS exploit kits probe. Not a
+ * default: the wildcard first segment overlaps every app route, so only a standalone decoy
+ * host (nothing real behind it) adds it via paths.include.
+ */
+export const COOKIELESS_PROBE_PATH = '/*/(X(*)/*';

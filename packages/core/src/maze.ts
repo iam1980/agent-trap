@@ -37,6 +37,8 @@ export function routePage(ctx: PageContext, extras: RouteExtras): PageResult {
   if (lower === '/robots.txt') return robotsTxt(ctx);
   if (lower === '/llms.txt') return llmsTxt(ctx);
 
+  if (/^\/[^/]*\/\(x\(/.test(lower)) return api.cookielessProbe(ctx);
+
   // --- leaks ------------------------------------------------------------------
   if (
     /^\/\.env(\.[\w.-]+)?$/i.test(path) ||
@@ -176,6 +178,9 @@ export function robotsLines(patterns: readonly string[]): string[] {
   for (const p of patterns) {
     let line = p.endsWith('/*') ? p.slice(0, -1) : p;
     if (line.includes('*')) line = line.slice(0, line.indexOf('*'));
+    // A pattern that is all wildcard (the cookieless-session probe) must never become
+    // "Disallow: /", which would hide the whole site.
+    if (line === '/') continue;
     out.add(`Disallow: ${line}`);
   }
   return [...out];

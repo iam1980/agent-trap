@@ -10,6 +10,7 @@ import {
   MemoryStorage,
   type PersistedState,
   consoleJsonSink,
+  COOKIELESS_PROBE_PATH,
   createAgentTrap,
   type AgentTrap,
   type DnsResolver,
@@ -162,8 +163,19 @@ export async function startServer(
     },
   );
   log(`agent-trap: paths: ${paths.summary}`);
+  // A decoy host has no app to collide with: also answer IIS cookieless-session exploit probes.
+  const standalone = !cfg.server.upstream && !cfg.server.appUrl;
+  const trapConfig = standalone
+    ? {
+        ...paths.config,
+        paths: {
+          ...paths.config.paths,
+          include: [...(paths.config.paths?.include ?? []), COOKIELESS_PROBE_PATH],
+        },
+      }
+    : paths.config;
   const trap = createAgentTrap(
-    { ...paths.config, ...(secret ? { secret } : {}) },
+    { ...trapConfig, ...(secret ? { secret } : {}) },
     {
       storage,
       sinks,
@@ -177,7 +189,7 @@ export async function startServer(
   const upstream = cfg.server.upstream ? new URL(cfg.server.upstream) : undefined;
   const trusted = cfg.server.trustProxy;
   const explicitProxy = cfg.trustProxyExplicit;
-  const decoyHost = !cfg.server.upstream && !cfg.server.appUrl;
+  const decoyHost = standalone;
 
   const onRequest = async (req: IncomingMessage, res: ServerResponse) => {
     const meta = resolveClient(req.socket.remoteAddress, req.headers, trusted, explicitProxy);

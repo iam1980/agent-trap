@@ -42,6 +42,8 @@ export const CANARY_KINDS = [
   'lure_link',
   'injection_ref',
   'commit_hint',
+  // returned by protocol, not by choice: links one client across addresses, never scored
+  'mcp_session',
 ] as const;
 export type CanaryKind = (typeof CANARY_KINDS)[number];
 
@@ -283,6 +285,8 @@ export function formatCanary(kind: CanaryKind, core: string, ctx: FormatContext)
     case 'password':
       return `${rng.pick(['Adm', 'Wp', 'Sv', 'Ops', 'Dev'])}${lower}${rng.pick(['!', '#', '$', '@'])}`;
     case 'session_cookie':
+      return `${rng.hex(8)}${lower}${rng.hex(8)}`;
+    case 'mcp_session':
       return `${rng.hex(8)}${lower}${rng.hex(8)}`;
     case 'callback_url': {
       const tmpl = ctx.callbackUrls && ctx.callbackUrls.length ? rng.pick(ctx.callbackUrls) : null;
