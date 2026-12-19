@@ -40,17 +40,18 @@ Every visitor that touches the trap is sorted into **AI agent**, **vulnerability
 (Nuclei, sqlmap, ChatGPT agent…) and the reasons behind the verdict. Real-site traffic is counted,
 not stored.
 
-![agent-trap management console: visitors split into AI agents, vulnerability scanners, human visitors, crawlers and unclassified, with a 14-day timeline and the latest sessions](docs/screenshots/console-overview.png)
+![agent-trap console on a live internet-facing trap: 398 visitors sorted into AI agents, vulnerability scanners, human visitors, crawlers and unclassified, new visitors per day, disk free and the latest sessions](docs/screenshots/console-overview.png)
 
 Open any visitor to see why it was classified the way it was, and why it isn't one of the other
 categories:
 
-![Session detail for an AI agent (ChatGPT agent, high confidence): followed text-only links, reused a fake credential, worked through a multi-step login, waited 6.9 s between steps](docs/screenshots/console-ai-agent.png)
+![Session detail for an AI agent (score 100/100, high confidence): followed links that exist only as plain text, reused a fake credential it found, worked through a multi-step login](docs/screenshots/console-ai-agent.png)
 
 ![Session detail for a vulnerability scanner (Nuclei, high confidence): attack payloads, ten unrelated technologies probed, 46 paths, machine-speed requests, no engagement](docs/screenshots/console-scanner.png)
 
-<sub>Screenshots show simulated traffic: `agent-trap simulate --as agent | scanner | human` produces
-each kind of visitor, so you can see the classification on your own install.</sub>
+<sub>The overview is a live trap on a public VPS (client IPs swapped for documentation addresses).
+The two visitor pages are simulated: `agent-trap simulate --as agent | scanner | human` produces each
+kind of visitor, so you can see the classification on your own install.</sub>
 
 ### Fleet hub: every trap in one console (optional)
 
@@ -64,6 +65,40 @@ traps the same `AGENT_TRAP_SECRET`). Traps never depend on it; stop the hub and 
 npx agent-trap hub add zurich http://localhost:9091 --token=<its /data/hub-token> --region=zrh
 npx agent-trap hub    # http://127.0.0.1:9000
 ```
+
+![Fleet hub over four live traps: four of four online, disk free and days left per sensor, requests over 48 hours, who visited in the last 24 hours, tokens burned, and "needs your eyes" cards for addresses and networks that hit every sensor](docs/screenshots/hub-fleet.png)
+
+![Fleet hub live feed: every request and new visitor across the sensors as it happens, with an inspector showing the session, the request and whether the client was seen on the other sensors](docs/screenshots/hub-live.png)
+
+A fleet looks like this. Each trap is a complete install on its own VPS; HTTPS on a real-looking
+name is optional, and so is the hub:
+
+```mermaid
+flowchart LR
+  X["Scanners and AI agents<br/>(the internet)"]
+  subgraph V1["VPS 1 · setup-ubuntu.sh"]
+    direction TB
+    C1["Caddy :443 · Let's Encrypt<br/>(optional)"] --> T1["agent-trap<br/>:80 :8080 :8000 :8888 :3000 :5000"]
+    T1 --- A1["dashboard + read-only API<br/>127.0.0.1:9090"]
+  end
+  subgraph V2["VPS 2 · same secret"]
+    direction TB
+    C2["Caddy :443 (optional)"] --> T2["agent-trap"]
+    T2 --- A2["dashboard + read-only API<br/>127.0.0.1:9090"]
+  end
+  subgraph M["Your machine (optional)"]
+    H["agent-trap hub<br/>127.0.0.1:9000"] --- DB[("hub.db")]
+  end
+  X -->|"https://staging-api.example.com"| C1
+  X -->|"raw IP, any trap port"| T1
+  X --> C2 & T2
+  A1 -.->|"SSH tunnel · hub token · list + watch"| H
+  A2 -.->|"SSH tunnel · hub token"| H
+```
+
+Traps share one `AGENT_TRAP_SECRET`, so a fake credential handed out by one is recognised when it
+turns up on another. The hub only reads: closing it, or never installing it, changes nothing on the
+traps.
 
 See [deploy/README.md](deploy/README.md#fleet-hub-optional) for the setup.
 
@@ -130,6 +165,10 @@ One container, three ways to wire it in. The first start always prints the dashb
 - **Behind your existing nginx / Caddy / Traefik.** The proxy sends only trap paths to the
   container. Ready-made snippets, a docker-compose demo and a Helm chart are in
   [deploy/](deploy/README.md).
+- **A sensor on a VPS.** [`setup-ubuntu.sh`](deploy/vps/setup-ubuntu.sh) turns a fresh Ubuntu VPS
+  into a hardened decoy on six ports in one command. Add `AGENT_TRAP_DOMAIN=<name>` and it also
+  serves HTTPS on that name with a free Let's Encrypt certificate (free subdomains work). Run
+  several and watch them together with the [fleet hub](#fleet-hub-every-trap-in-one-console-optional).
 
 ### Cloudflare Workers: no server to install anything on
 
