@@ -10,6 +10,8 @@ export interface SensorConfig {
   /** The trap's hub token (/data/hub-token) or admin token. */
   token?: string;
   region?: string;
+  /** Where attackers reach the trap, e.g. https://staging-api.example.com. Overrides what the trap reports. */
+  public?: string;
 }
 
 export function hubDir(dir?: string): string {
@@ -51,12 +53,20 @@ export function addSensor(dir: string, s: SensorConfig): SensorConfig[] {
   if (u.protocol !== 'http:' && u.protocol !== 'https:')
     throw new Error('sensor url must be http(s)');
   const url = u.origin + u.pathname.replace(/\/+$/, '');
+  let pub: string | undefined;
+  if (s.public) {
+    const p = new URL(/^[a-z]+:\/\//i.test(s.public) ? s.public : `https://${s.public}`);
+    if (p.protocol !== 'http:' && p.protocol !== 'https:')
+      throw new Error('sensor public url must be http(s)');
+    pub = p.origin;
+  }
   const list = readSensors(dir).filter((x) => x.name !== s.name);
   list.push({
     name: s.name,
     url,
     ...(s.token ? { token: s.token } : {}),
     ...(s.region ? { region: s.region } : {}),
+    ...(pub ? { public: pub } : {}),
   });
   writeSensors(dir, list);
   return list;

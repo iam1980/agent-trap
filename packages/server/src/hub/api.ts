@@ -59,6 +59,21 @@ export function createHubHandler(opts: HubApiOptions) {
   const now = opts.now ?? Date.now;
   const monitor = opts.alerts ?? new AlertMonitor(store, opts.sensors);
 
+  /** The trap's public address(es): the configured one, else the DNS names it reports. */
+  function publicUrls(
+    cfg: SensorConfig,
+    health: Record<string, unknown> | null | undefined,
+  ): string[] {
+    if (cfg.public) return [cfg.public];
+    const hosts = Array.isArray(health?.publicHosts) ? health.publicHosts : [];
+    return hosts
+      .filter(
+        (h): h is string => typeof h === 'string' && /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/.test(h),
+      )
+      .slice(0, 8)
+      .map((h) => `https://${h}`);
+  }
+
   function sensorStatus(cfg: SensorConfig, newest: string | undefined) {
     const st = store.state(cfg.name);
     const t = now();
@@ -74,6 +89,7 @@ export function createHubHandler(opts: HubApiOptions) {
       name: cfg.name,
       url: cfg.url,
       region: cfg.region ?? null,
+      publicUrls: publicUrls(cfg, st.health),
       tokenSet: !!cfg.token,
       status: online
         ? 'online'

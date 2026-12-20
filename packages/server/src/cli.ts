@@ -32,7 +32,7 @@ Usage:
 Fleet hub (optional; runs on your own machine and reads your traps' read-only API):
   agent-trap hub [--port 9000] [--host 127.0.0.1] [--token T]
                                           serve the fleet console (a non-loopback --host needs --token)
-  agent-trap hub add <name> <url> [--token T] [--region R]
+  agent-trap hub add <name> <url> [--token T] [--region R] [--public URL]
                                           add or replace a sensor; url is its admin API (e.g. an SSH
                                           tunnel http://localhost:9091), token its /data/hub-token
   agent-trap hub list                     list sensors
@@ -96,6 +96,7 @@ async function main(argv: string[]): Promise<number> {
       port: { type: 'string' },
       host: { type: 'string' },
       region: { type: 'string' },
+      public: { type: 'string' },
       help: { type: 'boolean', short: 'h' },
     },
   });
@@ -236,7 +237,14 @@ async function main(argv: string[]): Promise<number> {
 
 async function hub(
   rest: string[],
-  values: { dir?: string; port?: string; host?: string; token?: string; region?: string },
+  values: {
+    dir?: string;
+    port?: string;
+    host?: string;
+    token?: string;
+    region?: string;
+    public?: string;
+  },
 ): Promise<number> {
   const dir = hubDir(values.dir);
   const [sub, ...args] = rest;
@@ -266,7 +274,9 @@ async function hub(
     case 'add': {
       const [name, url] = args;
       if (!name || !url) {
-        console.error('usage: agent-trap hub add <name> <url> [--token T] [--region R]');
+        console.error(
+          'usage: agent-trap hub add <name> <url> [--token T] [--region R] [--public URL]',
+        );
         return 2;
       }
       const list = addSensor(dir, {
@@ -274,6 +284,7 @@ async function hub(
         url,
         ...(values.token ? { token: values.token } : {}),
         ...(values.region ? { region: values.region } : {}),
+        ...(values.public ? { public: values.public } : {}),
       });
       console.log(`added ${name} (${list.length} sensor${list.length === 1 ? '' : 's'} in ${dir})`);
       if (!values.token)

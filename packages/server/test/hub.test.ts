@@ -39,7 +39,7 @@ async function trap(adminPort = 0) {
   return { r, base: `http://127.0.0.1:${r.port}`, admin: `http://127.0.0.1:${r.adminPort}` };
 }
 
-async function hub(sensors: { name: string; url: string; token?: string }[]) {
+async function hub(sensors: { name: string; url: string; token?: string; public?: string }[]) {
   const dir = mkdtempSync(join(tmpdir(), 'agent-trap-hub-'));
   for (const s of sensors) addSensor(dir, s);
   const h = await startHub({
@@ -86,13 +86,15 @@ const UA = { 'user-agent': 'python-requests/2.31 hub-test' };
 
 describe('fleet hub', { timeout: 20_000 }, () => {
   it('reads sessions, requests and health from two sensors', async () => {
+    process.env.AGENT_TRAP_PUBLIC_HOSTS = 'Staging.Example.com, bad host,<x>';
     const a = await trap();
+    delete process.env.AGENT_TRAP_PUBLIC_HOSTS;
     const b = await trap();
     await fetch(`${a.base}/.env`, { headers: UA });
     await fetch(`${b.base}/.git/config`, { headers: UA });
     const { get } = await hub([
       { name: 'alpha', url: a.admin, token: HUB_TOKEN },
-      { name: 'bravo', url: b.admin, token: HUB_TOKEN },
+      { name: 'bravo', url: b.admin, token: HUB_TOKEN, public: 'portal.example.net/login' },
     ]);
     const fleet = await until(async () => {
       const f = await get<Fleet>('api/fleet');
@@ -100,6 +102,10 @@ describe('fleet hub', { timeout: 20_000 }, () => {
     });
     expect(fleet.sensors.map((s) => s.name)).toEqual(['alpha', 'bravo']);
     expect(fleet.sensors[0]!.health!.disk!.freePct).toBeGreaterThanOrEqual(0);
+    // Public addresses: reported by the trap, or configured on the hub (which wins).
+    const pub = (i: number) => (fleet.sensors[i] as unknown as { publicUrls: string[] }).publicUrls;
+    expect(pub(0)).toEqual(['https://staging.example.com']);
+    expect(pub(1)).toEqual(['https://portal.example.net']);
     // Instrument data: who came in the last 24 h, the last hour's pace and the top probes.
     const alpha = fleet.sensors[0] as unknown as {
       who24: Record<string, number>;

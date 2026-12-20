@@ -37,6 +37,7 @@ const sensor = (over: Record<string, unknown>) => ({
   name: EVIL,
   url: EVIL,
   region: EVIL,
+  publicUrls: ['https://trap.example.net', 'javascript:window.__pwned=1', EVIL],
   tokenSet: true,
   status: 'online',
   silent: false,
@@ -297,6 +298,9 @@ describe('hub console rendering of attacker-controlled data', () => {
     expect(main.querySelector('.error')?.textContent ?? '').not.toMatch(/Could not load/);
     expect(document.body.textContent).toContain('<img src=x onerror=');
     expect(document.querySelectorAll('img, script').length).toBe(0);
+    // Links only ever point at http(s) or the console's own routes.
+    for (const a of Array.from(document.querySelectorAll('a[href]')))
+      expect(a.getAttribute('href')).toMatch(/^(#|https?:\/\/|api\/)/);
     // Arrays are never stringified into the page.
     expect(document.body.textContent).not.toContain('[object');
     expect((window as unknown as { __pwned?: number }).__pwned).toBeUndefined();
@@ -329,6 +333,8 @@ describe('hub console rendering of attacker-controlled data', () => {
     const probes = Array.from(insts[0]!.querySelectorAll('.probe .p')).map((c) => c.textContent);
     expect(probes).toEqual(['/.env', EVIL]);
     expect(insts[1]!.textContent).toContain('No probes yet');
+    // Where attackers reach the trap.
+    expect(insts[0]!.querySelector('.host')!.textContent).toBe('trap.example.net +2');
     // Add a trap: the image has no cat; its own node prints the token.
     const cmd = document.querySelector('.cmd pre')!.textContent!;
     expect(cmd).toContain('docker exec agent-trap /nodejs/bin/node -e');

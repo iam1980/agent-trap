@@ -265,6 +265,13 @@
   justify-content: space-between;
   gap: 8px;
 }
+.inst .row .host {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-transform: lowercase;
+}
 .inst .row.end {
   margin-top: auto;
 }

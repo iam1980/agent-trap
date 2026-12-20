@@ -79,7 +79,7 @@ docker network inspect agent-trap >/dev/null 2>&1 || docker network create agent
 docker rm -f agent-trap >/dev/null 2>&1 || true
 docker run -d --name agent-trap --restart unless-stopped --network agent-trap \
   "${publish[@]}" -p 127.0.0.1:9090:9090 \
-  --env-file "$ENV_FILE" \
+  --env-file "$ENV_FILE" ${DOMAIN:+-e "AGENT_TRAP_PUBLIC_HOSTS=$DOMAIN"} \
   --log-opt max-size=20m --log-opt max-file=3 \
   -v agent-trap-data:/data "$IMAGE" >/dev/null
 

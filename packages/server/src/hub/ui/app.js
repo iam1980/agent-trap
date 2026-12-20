@@ -300,9 +300,27 @@
     return h(
       'div',
       { class: 'page-head' },
-      h('div', null, h('h1', { text: title }), sub ? h('p', { class: 'sub', text: sub }) : null),
+      h('div', null, h('h1', { text: title }), sub ? h('p', { class: 'sub' }, sub) : null),
       controls ? h('div', { class: 'controls' }, controls) : null,
     );
+  }
+  /** The trap's public address(es) as links: where attackers reach it. */
+  function publicLinks(s) {
+    var urls = (s && Array.isArray(s.publicUrls) ? s.publicUrls : []).filter(function (u) {
+      return /^https?:\/\//.test(str(u));
+    });
+    var out = [];
+    urls.forEach(function (u, i) {
+      if (i) out.push(' · ');
+      out.push(
+        h('a', { href: str(u), target: '_blank', rel: 'noopener noreferrer', text: str(u) }),
+      );
+    });
+    return out;
+  }
+  function publicHost(s) {
+    var u = s && Array.isArray(s.publicUrls) ? str(s.publicUrls[0]) : '';
+    return u.replace(/^https?:\/\//, '');
   }
   function sectionLabel(text) {
     return h('div', { class: 'sec-label', text: text });
@@ -544,6 +562,19 @@
         h('span', { class: 'k', text: 'REGION' }),
         h('span', { text: s.region ? str(s.region).toUpperCase() : '—' }),
       ),
+      publicHost(s)
+        ? h(
+            'span',
+            { class: 'row' },
+            h('span', { class: 'k', text: 'HOST' }),
+            h('span', {
+              class: 'host',
+              title: (s.publicUrls || []).map(str).join('\n'),
+              text:
+                publicHost(s) + (s.publicUrls.length > 1 ? ' +' + (s.publicUrls.length - 1) : ''),
+            }),
+          )
+        : null,
       h(
         'span',
         { class: 'row' },
@@ -1673,11 +1704,15 @@
               pageHead(
                 title,
                 isSensor && s
-                  ? str(s.url) +
-                      (s.region ? ' · ' + s.region : '') +
-                      ' · ' +
-                      plural(rows.length, 'session', 'sessions') +
-                      ' (newest first)'
+                  ? [
+                      publicLinks(s),
+                      publicLinks(s).length ? ' · dashboard ' : '',
+                      str(s.url) +
+                        (s.region ? ' · ' + s.region : '') +
+                        ' · ' +
+                        plural(rows.length, 'session', 'sessions') +
+                        ' (newest first)',
+                    ]
                   : plural(rows.length, 'session', 'sessions') + ' (newest first)',
                 h('a', { href: '#/', text: '← Fleet' }),
               ),
@@ -2613,11 +2648,21 @@
             ),
             h('h2', { class: 'mid-title', text: 'Sensors' }),
             table(
-              [['Name'], ['URL'], ['Region'], ['Token'], ['Status'], ['Version'], ['Last reply']],
+              [
+                ['Name'],
+                ['URL'],
+                ['Public'],
+                ['Region'],
+                ['Token'],
+                ['Status'],
+                ['Version'],
+                ['Last reply'],
+              ],
               f.sensors.map(function (s) {
                 return linkRow(sensorHref(s.name), [
                   h('td', { class: 'mono nowrap', text: str(s.name) }),
                   h('td', { class: 'mono', text: str(s.url) }),
+                  h('td', { class: 'mono', text: (s.publicUrls || []).map(str).join(', ') || '—' }),
                   h('td', { text: str(s.region) || '—' }),
                   h('td', {
                     class: s.tokenSet ? null : 'amber',
