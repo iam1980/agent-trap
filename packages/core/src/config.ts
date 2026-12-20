@@ -102,6 +102,13 @@ export const configSchema = z
     llmsTxt: z.object({ serve: z.boolean().default(false) }).default({}),
 
     /**
+     * A decoy host: nothing real shares the domain, so the trap also answers the site root,
+     * robots.txt, llms.txt, AI-tool config files, a decoy LLM API (OpenAI/Ollama-compatible)
+     * and other paths that would collide with a real app. Set by the standalone server.
+     */
+    decoyHost: z.boolean().default(false),
+
+    /**
      * The vendor security questionnaire: an endless "request API access" flow whose
      * verification steps need answers from a ~1000-section generated Policy Manual.
      */
@@ -217,6 +224,7 @@ export function applyEnvOverrides(
     AGENT_TRAP_QUESTIONNAIRE_FULL_MANUAL: [['questionnaire', 'fullManual'], bool],
     AGENT_TRAP_SERVE_ROBOTS: [['robots', 'serve'], bool],
     AGENT_TRAP_SERVE_LLMS_TXT: [['llmsTxt', 'serve'], bool],
+    AGENT_TRAP_DECOY_HOST: [['decoyHost'], bool],
     AGENT_TRAP_ALLOW_IPS: [['allowlist', 'ips'], csv],
     AGENT_TRAP_APP_ROUTES: [['appRoutes'], csv],
     AGENT_TRAP_CALLBACK_URLS: [['canary', 'callbackUrls'], csv],

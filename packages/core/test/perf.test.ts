@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { parseConfig } from '../src/config.js';
 import { routePage } from '../src/maze.js';
-import type { PageContext } from '../src/pages/context.js';
+import { freshAgent, type PageContext } from '../src/pages/context.js';
 import { PERSONA_DEFS } from '../src/personas/index.js';
 import { pageRng } from '../src/prng.js';
 import { freshProgress } from '../src/pages/vendor.js';
@@ -31,6 +31,8 @@ function ctx(seed: string, path: string, query = ''): PageContext {
     marker: (k, l) => `m${k}${l ?? ''}`.replace(/\W/g, '').toLowerCase(),
     injection: () => '',
     vendor: freshProgress(),
+    agent: freshAgent(),
+    presented: [],
   };
 }
 

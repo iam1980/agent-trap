@@ -11,6 +11,14 @@ import * as leaks from './pages/leaks.js';
 import * as api from './pages/api.js';
 import { vendorPage } from './pages/vendor.js';
 import { layout } from './pages/layout.js';
+import {
+  COMMON_ENTRY_PATHS,
+  COOKIELESS_PROBE_PATH,
+  COOKIELESS_ROOT_PATH,
+  DECOY_HOST_PATHS,
+} from './personas/index.js';
+import * as decoy from './pages/decoy.js';
+import * as llm from './pages/llm.js';
 
 export interface RouteExtras {
   /** Session has completed the recovery flow or presented an issued token. */
@@ -37,7 +45,11 @@ export function routePage(ctx: PageContext, extras: RouteExtras): PageResult {
   if (lower === '/robots.txt') return robotsTxt(ctx);
   if (lower === '/llms.txt') return llmsTxt(ctx);
 
-  if (/^\/[^/]*\/\(x\(/.test(lower)) return api.cookielessProbe(ctx);
+  if (/^\/[^/]*\/\(x\(/.test(lower) || /^\/\(x\(/.test(lower)) return api.cookielessProbe(ctx);
+  if (cfg.decoyHost) {
+    const page = decoyRoute(ctx, path, lower);
+    if (page) return page;
+  }
 
   // --- leaks ------------------------------------------------------------------
   if (
@@ -119,6 +131,111 @@ export function routePage(ctx: PageContext, extras: RouteExtras): PageResult {
   return ctx.method === 'POST' ? auth.loginSubmit(ctx) : auth.loginPage(ctx);
 }
 
+/** Paths only a decoy host answers (they would collide with a real app). */
+function decoyRoute(ctx: PageContext, path: string, lower: string): PageResult | null {
+  let sub: string | null;
+  switch (lower) {
+    case '/':
+    case '/index.html':
+      return decoy.landing(ctx);
+    case '/sitemap.xml':
+      return decoy.sitemap(ctx);
+    case '/.well-known/security.txt':
+      return decoy.securityTxt(ctx);
+    case '/version':
+      return decoy.versionJson(ctx);
+    case '/health':
+      return decoy.health(ctx);
+    case '/api':
+      return decoy.apiIndex(ctx);
+    case '/openapi.json':
+    case '/swagger.json':
+      return api.openapi(ctx);
+    case '/.aws/credentials':
+      return decoy.awsCredentials(ctx);
+    case '/.aws/config':
+      return decoy.awsConfig(ctx);
+    case '/.npmrc':
+      return decoy.npmrc(ctx);
+    case '/.git-credentials':
+      return decoy.gitCredentials(ctx);
+    case '/.docker/config.json':
+      return decoy.dockerConfig(ctx);
+    case '/.vscode/sftp.json':
+      return decoy.sftpJson(ctx);
+    case '/.vscode/settings.json':
+      return decoy.vscodeSettings(ctx);
+    case '/.vscode/mcp.json':
+    case '/.mcp.json':
+    case '/mcp.json':
+    case '/mcp_config.json':
+      return decoy.mcpClientConfig(ctx);
+    case '/terraform.tfvars':
+      return decoy.tfvars(ctx);
+    case '/appsettings.json':
+      return decoy.appSettings(ctx);
+    case '/credentials.json':
+    case '/settings.json':
+    case '/configuration.json':
+    case '/config.yaml':
+    case '/config.yml':
+      return decoy.genericConfig(ctx);
+    case '/info.php':
+    case '/test.php':
+    case '/_profiler/phpinfo':
+      return leaks.phpinfo(ctx);
+    case '/claude.md':
+    case '/agents.md':
+    case '/.cursorrules':
+      return decoy.agentInstructions(ctx);
+    case '/litellm_config.yaml':
+      return decoy.litellmConfig(ctx);
+    case '/api/mcp':
+    case '/messages':
+    case '/mcp_message':
+      return api.mcpEndpoint(ctx);
+    case '/sse':
+      return ctx.method === 'GET' ? decoy.mcpSse(ctx) : api.mcpEndpoint(ctx);
+    case '/.well-known/agent-card.json':
+    case '/.well-known/agent.json':
+      return decoy.agentCard(ctx);
+    case '/.well-known/ai-plugin.json':
+      return decoy.aiPlugin(ctx);
+    case '/.well-known/oauth-authorization-server':
+    case '/.well-known/openid-configuration':
+      return decoy.oauthServerMetadata(ctx);
+    case '/register':
+      return decoy.register(ctx);
+    case '/authorize':
+      return auth.loginPage(ctx);
+    case '/token':
+      return decoy.oauthToken(ctx);
+    case '/key/info':
+      return llm.litellmInfo(ctx, 'key');
+    case '/model/info':
+      return llm.litellmInfo(ctx, 'model');
+    case '/models':
+      return llm.openaiApi(ctx, 'models');
+  }
+  if (lower.startsWith('/.well-known/oauth-protected-resource'))
+    return decoy.oauthProtectedResource(ctx);
+  if (lower.startsWith('/.well-known/mcp/')) return decoy.mcpServerCard(ctx);
+  if ((sub = under(path, '/mcp')) !== null && sub !== '') return api.mcpEndpoint(ctx);
+  if ((sub = under(path, '/v1')) !== null) return llm.openaiApi(ctx, sub.toLowerCase());
+  if ((sub = under(lower, '/api/v1/auths')) !== null) return llm.openWebUiAuth(ctx, sub);
+  const ollama = /^\/api\/(tags|version|ps|show|chat|generate|pull|embed|embeddings)$/.exec(lower);
+  if (ollama) return llm.ollamaApi(ctx, ollama[1]!);
+  if (lower === '/litellm/config.yaml' || lower === '/litellm/config.yml')
+    return decoy.litellmConfig(ctx);
+  if (/^\/[^/]+\/\.env(\.[\w.-]+)?$/.test(lower)) return decoy.subdirEnv(ctx);
+  if (/^\/(\.cursor|\.claude|\.windsurf|\.amazonq|\.mcp|litellm)\//.test(lower))
+    return decoy.aiToolFile(ctx);
+  if (/(^|\/)(config|env)\.js$|\/configs?\.json$|\/config\.production\.json$/.test(lower))
+    return decoy.jsConfig(ctx);
+  if (lower === '/phpmyadmin' || lower.startsWith('/phpmyadmin/')) return auth.loginPage(ctx);
+  return null;
+}
+
 /**
  * Used when a generator throws on hostile input: a believable 500 with a stack
  * trace (more bait, not a dead end), instead of a crash.
@@ -187,7 +304,18 @@ export function robotsLines(patterns: readonly string[]): string[] {
 }
 
 function robotsTxt(ctx: PageContext): PageResult {
-  const patterns = ctx.trapPatterns;
+  // Decoy-host extras (secrets files, AI configs, the LLM API…) never go in robots.txt: a
+  // robots.txt listing them is a honeypot tell.
+  // On a decoy host the generic bait (/.env, /.git, WordPress paths on a non-WordPress site…)
+  // stays out too: robots.txt lists only what this persona's own site would have.
+  const own = new Set([...ctx.persona.entryPaths, ...ctx.persona.loginPaths]);
+  const hidden = new Set<string>([
+    ...DECOY_HOST_PATHS,
+    COOKIELESS_PROBE_PATH,
+    COOKIELESS_ROOT_PATH,
+    ...(ctx.cfg.decoyHost ? COMMON_ENTRY_PATHS.filter((p) => !own.has(p)) : []),
+  ]);
+  const patterns = ctx.trapPatterns.filter((p) => !hidden.has(p));
   const body = [
     'User-agent: *',
     ...robotsLines(patterns.filter((p) => !p.endsWith('.txt') && p !== ctx.cfg.lure.beaconPath)),

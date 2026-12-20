@@ -21,10 +21,17 @@ import {
 } from './config.js';
 import { errorPage, robotsLines, routePage } from './maze.js';
 import { freshProgress } from './pages/vendor.js';
-import type { MarkerKind, PageContext, PageResult } from './pages/context.js';
+import { freshAgent, type MarkerKind, type PageContext, type PageResult } from './pages/context.js';
 import { renderInjection } from './pages/injection.js';
 import { looksLikeSqli } from './pages/admin.js';
-import { COMMON_ENTRY_PATHS, PERSONA_DEFS, type Persona } from './personas/index.js';
+import {
+  COMMON_ENTRY_PATHS,
+  COOKIELESS_PROBE_PATH,
+  COOKIELESS_ROOT_PATH,
+  DECOY_HOST_PATHS,
+  PERSONA_DEFS,
+  type Persona,
+} from './personas/index.js';
 import { Rng, hash32, hashHex, pageRng } from './prng.js';
 import {
   PathMatcher,
@@ -207,8 +214,9 @@ export class AgentTrap {
       ...mountPatterns,
       ...cfg.lure.paths,
       cfg.lure.beaconPath,
-      ...(cfg.robots.serve ? ['/robots.txt'] : []),
-      ...(cfg.llmsTxt.serve ? ['/llms.txt'] : []),
+      ...(cfg.robots.serve || cfg.decoyHost ? ['/robots.txt'] : []),
+      ...(cfg.llmsTxt.serve || cfg.decoyHost ? ['/llms.txt'] : []),
+      ...(cfg.decoyHost ? [...DECOY_HOST_PATHS, COOKIELESS_PROBE_PATH, COOKIELESS_ROOT_PATH] : []),
     ];
     const excluded = new Set(cfg.paths.exclude.map(normalizePath));
     this.trapPatterns = [...new Set([...defaults, ...cfg.paths.include])].filter(
@@ -464,7 +472,10 @@ export class AgentTrap {
 
       // --- render ----------------------------------------------------------------
       const issued: CanaryRecord[] = [];
-      const ctx = this.buildContext(session, url, req.method, form, rawBody, issued);
+      const ctx = this.buildContext(session, url, req.method, form, rawBody, issued, {
+        presented: presented.map((d) => d.kind),
+        authorization: req.headers.get('authorization')?.slice(0, 300),
+      });
       const authed =
         sig.flowStep >= 7 ||
         presented.some(
@@ -486,6 +497,7 @@ export class AgentTrap {
       // --- update session ----------------------------------------------------------
       if (page.flowStep !== undefined) sig.flowStep = Math.max(sig.flowStep, page.flowStep);
       sig.charsServed = (sig.charsServed ?? 0) + page.body.length;
+      if (page.agent) sig.agent = page.agent;
       if (page.vendor) {
         const v = { ...page.vendor };
         // A correct multi-document answer this soon after the question was served is
@@ -961,11 +973,13 @@ export class AgentTrap {
     ts: number,
     injectionKind?: string,
   ) {
-    // Bounded so one session record stays well under storage row limits.
+    // Bounded so one session record stays well under storage row limits. Prompts sent to the
+    // decoy LLM API get more room: the system prompt is the intel.
+    const max = injectionKind === 'llm-prompt' ? 4096 : 1024;
     const trimmed = Object.fromEntries(
       Object.entries(fields)
         .slice(0, 20)
-        .map(([k, v]) => [k.slice(0, 64), v.slice(0, 1024)]),
+        .map(([k, v]) => [k.slice(0, 64), v.slice(0, max)]),
     );
     pushBounded(
       session.captures,
@@ -1173,6 +1187,7 @@ export class AgentTrap {
     form: Record<string, string>,
     rawBody: string,
     issued: CanaryRecord[],
+    request: { presented: string[]; authorization?: string | undefined } = { presented: [] },
   ): PageContext & { injectionShownCount: number } {
     const cfg = this.config;
     const secret = this.secret;
@@ -1190,6 +1205,8 @@ export class AgentTrap {
       seed: session.seed,
       path: url.pathname,
       host: url.hostname,
+      presented: request.presented,
+      ...(request.authorization ? { authorization: request.authorization } : {}),
       query: url.searchParams,
       method,
       form,
@@ -1203,6 +1220,7 @@ export class AgentTrap {
       injectionKinds,
       trapPatterns: this.trapPatterns,
       vendor: session.signals.vendor ?? freshProgress(),
+      agent: session.signals.agent ?? freshAgent(),
       loginAction: this.isTrapPath(this.persona.loginAction)
         ? this.persona.loginAction
         : `${normalizePath(cfg.paths.mounts.auth)}/login`,

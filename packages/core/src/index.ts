@@ -41,7 +41,13 @@ export type { Rhythm } from './scoring.js';
 export { MemoryStorage, summarize, newEpoch } from './storage.js';
 export { VERSION } from './version.js';
 export type { TrapStorage } from './storage.js';
-export { PERSONA_DEFS, COMMON_ENTRY_PATHS, COOKIELESS_PROBE_PATH } from './personas/index.js';
+export {
+  PERSONA_DEFS,
+  COMMON_ENTRY_PATHS,
+  COOKIELESS_PROBE_PATH,
+  COOKIELESS_ROOT_PATH,
+  DECOY_HOST_PATHS,
+} from './personas/index.js';
 export type { Persona } from './personas/index.js';
 export { routePage, robotsLines } from './maze.js';
 export { Rng, hash32, hash128, hashHex, pageRng } from './prng.js';

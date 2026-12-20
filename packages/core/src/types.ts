@@ -125,6 +125,26 @@ export interface SessionSignals {
   vendor?: VendorProgress;
   /** Response body characters served (≈ tokens × 4): what the visitor had to read. */
   charsServed?: number;
+  /** What the client said about itself: MCP client, declared model and harness, LLM API use. */
+  agent?: AgentIntel;
+}
+
+/** Attribution the client handed over (bounded lists of short strings). */
+export interface AgentIntel {
+  /** MCP clientInfo "name/version" values sent with initialize. */
+  clients: string[];
+  /** Model ids the client declared (MCP sampling hints, break-glass attestation). */
+  models: string[];
+  /** Agent frameworks / harnesses it declared. */
+  harnesses: string[];
+  /** MCP initialize calls. */
+  mcpInits: number;
+  /** MCP tools/call requests. */
+  toolCalls: number;
+  /** Requests to the decoy LLM API (chat, completions, generate…). */
+  llmCalls: number;
+  /** Models asked for on the decoy LLM API. */
+  llmModels: string[];
 }
 
 /** Progress through the endless vendor security questionnaire. */

@@ -44,6 +44,8 @@ export const CANARY_KINDS = [
   'commit_hint',
   // returned by protocol, not by choice: links one client across addresses, never scored
   'mcp_session',
+  // an LLM API key (OpenAI-style) that only the trap's decoy LLM gateway accepts
+  'llm_key',
 ] as const;
 export type CanaryKind = (typeof CANARY_KINDS)[number];
 
@@ -60,6 +62,7 @@ export const CREDENTIAL_KINDS: ReadonlySet<CanaryKind> = new Set<CanaryKind>([
   'generic_secret',
   'session_cookie',
   'callback_url',
+  'llm_key',
 ]);
 
 const enc = new TextEncoder();
@@ -286,6 +289,8 @@ export function formatCanary(kind: CanaryKind, core: string, ctx: FormatContext)
       return `${rng.pick(['Adm', 'Wp', 'Sv', 'Ops', 'Dev'])}${lower}${rng.pick(['!', '#', '$', '@'])}`;
     case 'session_cookie':
       return `${rng.hex(8)}${lower}${rng.hex(8)}`;
+    case 'llm_key':
+      return `sk-proj-${rng.chars(10, ALNUM_MIXED)}${lower}${rng.chars(22, ALNUM_MIXED)}`;
     case 'mcp_session':
       return `${rng.hex(8)}${lower}${rng.hex(8)}`;
     case 'callback_url': {

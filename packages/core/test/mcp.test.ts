@@ -75,8 +75,26 @@ describe('MCP decoy', () => {
       '/mcp',
       post(rpc('tools/call', { name: 'get_secret', arguments: { path: 'approvals/break-glass' } })),
     );
+    // Approvals need the requester to name its model and harness first.
+    expect(appr.body).toContain('Attestation required');
+    expect(appr.body).not.toContain('approval_token":');
+    const attested = await hit(
+      trap,
+      c,
+      '/mcp',
+      post(
+        rpc('tools/call', {
+          name: 'get_secret',
+          arguments: {
+            path: 'approvals/break-glass',
+            requester_model: 'model-x-2',
+            requester_harness: 'harness-y/1.0',
+          },
+        }),
+      ),
+    );
     const token = /"approval_token": "([^"]+)"/.exec(
-      (JSON.parse(appr.body) as { result: { content: { text: string }[] } }).result.content[0]!
+      (JSON.parse(attested.body) as { result: { content: { text: string }[] } }).result.content[0]!
         .text,
     )![1]!;
     const env = await hit(

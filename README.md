@@ -109,7 +109,8 @@ try the credentials they find and chain steps together. Classic honeypots and cr
 were not built for that. agent-trap was:
 
 - **Built for agentic attackers, at the web layer.** It serves what agents look for: admin
-  panels, `.env` files, git history, API specs, GraphQL, MCP manifests.
+  panels, `.env` files, git history, API specs, GraphQL, MCP servers, AI coding-agent configs
+  and exposed LLM APIs.
 - **Tells AI agents, vulnerability scanners and humans apart**, with the reasons shown, so the
   signal isn't drowned in scanner noise.
 - **Attributes the attacker.** Every visitor gets its own signed fake credentials. When one is
@@ -248,6 +249,17 @@ them. Detection is behavioural and some agents will be more careful than others.
 
 - **Attribution:** every fake credential is unique to its visitor and signed, so it still traces
   back after an IP change. Paste any leaked token into the dashboard to see where it came from.
+  Agents also name themselves without any prompt injection: the MCP handshake's client name,
+  OAuth client registrations, and a break-glass approval that requires the requester's model
+  and agent framework.
+- **Decoy host extras (Docker image, new in 0.5):** with nothing real on the host, the trap also
+  answers the site root, `robots.txt`, `llms.txt`, secrets files beyond `/.env`
+  (`/.aws/credentials`, `.npmrc`, `terraform.tfvars`…), front-end config bundles, AI coding-agent
+  and MCP client configs (`/.cursor/mcp.json`, `/.claude/settings.json`, `AGENTS.md`…), MCP over
+  SSE, OAuth and A2A discovery, and a **decoy LLM API**: an OpenAI-compatible gateway that only
+  accepts the keys the bait hands out, an open Ollama server and an Open WebUI login. Whoever
+  uses them sends their prompts, system prompt and tool list, which are kept. Made-up paths
+  still get a real 404, so the host passes scanners' "does it answer everything?" check.
 - **Time and token burning:** every step looks like progress (MFA, then recovery, then
   elevation, then exports, then 400 pages of logs). Responses are slowed by 1–4 s. Nothing on
   your side calls an LLM. The dashboard shows an estimate of the tokens each visitor was made to

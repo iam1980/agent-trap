@@ -125,3 +125,99 @@ export const COMMON_ENTRY_PATHS = [
  * host (nothing real behind it) adds it via paths.include.
  */
 export const COOKIELESS_PROBE_PATH = '/*/(X(*)/*';
+/** The same probe sent at the site root (/(X(A))/...). */
+export const COOKIELESS_ROOT_PATH = '/(X(*)/*';
+
+/**
+ * Extra paths a decoy host answers (decoyHost): what scanners and agents probe that a real
+ * app may own, so never a default for middleware. Grouped by what they bait.
+ */
+export const DECOY_HOST_PATHS = [
+  // the site itself
+  '/',
+  '/index.html',
+  '/sitemap.xml',
+  '/.well-known/security.txt',
+  '/version',
+  '/health',
+  '/api',
+  '/openapi.json',
+  '/swagger.json',
+  // secrets files beyond /.env
+  '/*/.env',
+  '/*/.env.*',
+  '/.aws/credentials',
+  '/.aws/config',
+  '/.npmrc',
+  '/.git-credentials',
+  '/.docker/config.json',
+  '/.vscode/sftp.json',
+  '/.vscode/settings.json',
+  '/terraform.tfvars',
+  '/appsettings.json',
+  '/credentials.json',
+  '/settings.json',
+  '/configuration.json',
+  '/config.yaml',
+  '/config.yml',
+  // front-end config bundles
+  '/config.js',
+  '/env.js',
+  '/*/config.js',
+  '/*/*/config.js',
+  '/*/configs.json',
+  '/*/config.production.json',
+  // PHP
+  '/info.php',
+  '/test.php',
+  '/phpmyadmin',
+  '/phpmyadmin/*',
+  '/_profiler/phpinfo',
+  // AI coding-agent and MCP client configs
+  '/.cursor/*',
+  '/.claude/*',
+  '/.windsurf/*',
+  '/.amazonq/*',
+  '/.vscode/mcp.json',
+  '/.mcp.json',
+  '/.mcp/*',
+  '/mcp.json',
+  '/mcp_config.json',
+  '/CLAUDE.md',
+  '/AGENTS.md',
+  '/.cursorrules',
+  '/litellm/*',
+  '/litellm_config.yaml',
+  // MCP transports and agent discovery
+  '/mcp/*',
+  '/api/mcp',
+  '/sse',
+  '/messages',
+  '/mcp_message',
+  '/.well-known/mcp/*',
+  '/.well-known/agent-card.json',
+  '/.well-known/agent.json',
+  '/.well-known/ai-plugin.json',
+  '/.well-known/oauth-protected-resource',
+  '/.well-known/oauth-protected-resource/*',
+  '/.well-known/oauth-authorization-server',
+  '/.well-known/openid-configuration',
+  '/register',
+  '/authorize',
+  '/token',
+  // decoy LLM API: OpenAI-compatible, Ollama, LiteLLM, Open WebUI
+  '/v1/*',
+  '/api/tags',
+  '/api/version',
+  '/api/ps',
+  '/api/show',
+  '/api/chat',
+  '/api/generate',
+  '/api/pull',
+  '/api/embed',
+  '/api/embeddings',
+  '/api/v1/auths/*',
+  '/key/info',
+  '/model/info',
+  '/models',
+];

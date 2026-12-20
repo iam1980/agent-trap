@@ -10,7 +10,6 @@ import {
   MemoryStorage,
   type PersistedState,
   consoleJsonSink,
-  COOKIELESS_PROBE_PATH,
   createAgentTrap,
   type AgentTrap,
   type DnsResolver,
@@ -163,17 +162,10 @@ export async function startServer(
     },
   );
   log(`agent-trap: paths: ${paths.summary}`);
-  // A decoy host has no app to collide with: also answer IIS cookieless-session exploit probes.
+  // A decoy host has no app to collide with: also answer the site root, robots.txt, AI-tool
+  // configs, the decoy LLM API, IIS cookieless-session exploit probes and the like.
   const standalone = !cfg.server.upstream && !cfg.server.appUrl;
-  const trapConfig = standalone
-    ? {
-        ...paths.config,
-        paths: {
-          ...paths.config.paths,
-          include: [...(paths.config.paths?.include ?? []), COOKIELESS_PROBE_PATH],
-        },
-      }
-    : paths.config;
+  const trapConfig = standalone ? { ...paths.config, decoyHost: true } : paths.config;
   const trap = createAgentTrap(
     { ...trapConfig, ...(secret ? { secret } : {}) },
     {
@@ -265,6 +257,12 @@ export async function startServer(
 
   let admin: Server | undefined;
   let adminPort: number | undefined;
+  // The DNS names the trap is served at (set by deploy/vps/setup-ubuntu.sh), so the hub can show them.
+  const publicHosts = String(process.env.AGENT_TRAP_PUBLIC_HOSTS ?? '')
+    .split(',')
+    .map((h) => h.trim().toLowerCase())
+    .filter((h) => /^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$/.test(h))
+    .slice(0, 8);
   if (cfg.server.admin.enabled) {
     const handler = adminHandler(trap, metrics, adminToken, {
       dashboard: cfg.server.dashboard.enabled,
@@ -276,6 +274,7 @@ export async function startServer(
             : cfg.server.dataDir,
         );
         return {
+          ...(publicHosts.length ? { publicHosts } : {}),
           storage: sqlite ? 'sqlite' : 'memory',
           retentionDays: cfg.server.storage.retentionDays,
           ...(sqlite ? { sessionsStored: sqlite.sessionCount() } : {}),

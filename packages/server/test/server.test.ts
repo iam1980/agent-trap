@@ -42,15 +42,19 @@ async function start(
 }
 
 describe('standalone server', () => {
-  it('serves trap paths with protective headers and a session cookie, 404s everything else', async () => {
+  it('serves trap paths with protective headers and a session cookie, 404s unknown paths', async () => {
     const { base } = await start();
     const env = await fetch(`${base}/.env`, { headers: { 'user-agent': 'python-requests/2.32' } });
     expect(env.status).toBe(200);
     expect(env.headers.get('x-robots-tag')).toBe('noindex, nofollow');
     expect(env.headers.get('set-cookie')).toMatch(/^_sess_v2=/);
     expect(await env.text()).toContain('AWS_ACCESS_KEY_ID=AKIA');
+    // A decoy host has a home page, but a made-up path is still a real 404 (scanners check).
     const home = await fetch(`${base}/`);
-    expect(home.status).toBe(404);
+    expect(home.status).toBe(200);
+    expect(await home.text()).toContain('Sign in');
+    const nonsense = await fetch(`${base}/q8zt3k1-does-not-exist`);
+    expect(nonsense.status).toBe(404);
   });
 
   it('reads POST bodies on trap paths', async () => {

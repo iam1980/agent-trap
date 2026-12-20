@@ -2,7 +2,7 @@ import type { CanaryKind } from '../canary.js';
 import type { AgentTrapConfig, InjectionKind } from '../config.js';
 import type { Persona } from '../personas/index.js';
 import type { Rng } from '../prng.js';
-import type { VendorProgress } from '../types.js';
+import type { AgentIntel, VendorProgress } from '../types.js';
 
 export type Mounts = AgentTrapConfig['paths']['mounts'];
 
@@ -17,6 +17,10 @@ export interface PageContext {
   path: string;
   /** Host the client asked for (an IP for internet-wide scanners). */
   host?: string;
+  /** Kinds of this trap's canaries the request carried (any session's). */
+  presented: string[];
+  /** The Authorization header, if any (trimmed). */
+  authorization?: string;
   query: URLSearchParams;
   method: string;
   /** Parsed form/JSON body fields (strings only), if any. */
@@ -42,6 +46,8 @@ export interface PageContext {
   loginAction: string;
   /** Questionnaire progress so far (a fresh record for new visitors). */
   vendor: VendorProgress;
+  /** What the client has said about itself so far (a fresh record for new visitors). */
+  agent: AgentIntel;
 }
 
 export interface PageResult {
@@ -59,8 +65,41 @@ export interface PageResult {
   noDelay?: boolean;
   /** New questionnaire progress to store. */
   vendor?: VendorProgress;
+  /** New self-description record to store. */
+  agent?: AgentIntel;
   /** Free-text answers to keep as intel. */
   capture?: { fields: Record<string, string>; kind: string };
+}
+
+export function freshAgent(): AgentIntel {
+  return {
+    clients: [],
+    models: [],
+    harnesses: [],
+    mcpInits: 0,
+    toolCalls: 0,
+    llmCalls: 0,
+    llmModels: [],
+  };
+}
+
+/** Add a short, cleaned string to a bounded list (attacker input: keep it small). */
+/** Replace control characters (attacker input is shown in consoles and logs). */
+export function printable(s: string): string {
+  let out = '';
+  for (const ch of s) {
+    const c = ch.charCodeAt(0);
+    out += c < 32 || c === 127 ? ' ' : ch;
+  }
+  return out;
+}
+
+/** Add a short, cleaned string to a bounded list (attacker input: keep it small). */
+export function remember(list: string[], value: unknown, max = 10): string[] {
+  if (typeof value !== 'string') return list;
+  const v = printable(value.slice(0, 200)).trim().slice(0, 80);
+  if (!v || list.includes(v) || list.length >= max) return list;
+  return [...list, v];
 }
 
 export const HTML = 'text/html; charset=utf-8';

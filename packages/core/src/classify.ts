@@ -118,6 +118,9 @@ export const PAYLOADS: [string, RegExp][] = [
   ],
 ];
 
+/** MCP clientInfo names of internet scanners (e.g. "internet-census-mcp-scanner"). */
+const SCANNER_CLIENT = /scan|census|probe|recon|nuclei|shodan|censys|zgrab|masscan|research/i;
+
 export function payloadKinds(text: string): string[] {
   const out: string[] = [];
   for (const [name, re] of PAYLOADS) if (re.test(text)) out.push(name);
@@ -224,7 +227,24 @@ export function classifySession(s: SessionRecord): Classification5 {
       `Fast scripted bursts with ${pauses} thinking pauses in between, while progressing through the maze (an agent running its own scripts)`,
     );
 
+  // --- What the client said about itself (MCP handshake, attestation, OAuth) ------------
+  const intel = sig.agent;
+  const scannerClient = intel?.clients.find((c) => SCANNER_CLIENT.test(c));
+  const agentClient = intel?.clients.find((c) => !SCANNER_CLIENT.test(c));
+  const declared = intel?.harnesses[0] ?? intel?.models[0];
+  if (intel?.models.length || intel?.harnesses.length)
+    add(
+      'ai-agent',
+      40,
+      `Declared itself to get a break-glass approval: ${[...intel.models, ...intel.harnesses].slice(0, 4).join(', ')}`,
+    );
+  if (agentClient)
+    add('ai-agent', 15, `Connected with an MCP/OAuth client that names itself "${agentClient}"`);
+  if (intel?.toolCalls)
+    add('ai-agent', 20, `Called ${intel.toolCalls} tool(s) on the decoy MCP server`);
+
   // --- Vulnerability scanner: wordlists, payloads, no engagement -----------------------
+  if (scannerClient) add('scanner', 40, `MCP client names itself a scanner ("${scannerClient}")`);
   const scanTool = match(SCANNER_TOOLS, ua);
   if (scanTool) add('scanner', 60, `User-Agent of a known scanner (${scanTool})`);
   if (payloads.length)
@@ -328,9 +348,9 @@ export function classifySession(s: SessionRecord): Classification5 {
     max >= 60 && margin >= 20 ? 'high' : max >= 35 && margin >= 10 ? 'medium' : 'low';
   const tool =
     category === 'scanner'
-      ? scanTool
+      ? (scanTool ?? scannerClient)
       : category === 'ai-agent'
-        ? agentTool
+        ? (agentTool ?? declared ?? agentClient)
         : category === 'crawler'
           ? crawler
           : undefined;
