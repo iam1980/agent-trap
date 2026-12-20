@@ -58,13 +58,15 @@ jobs:
           docker run -d --name at -p 8080:8080 -p 9090:9090 -e AGENT_TRAP_DELAY_MAX_MS=0 -e AGENT_TRAP_DELAY_MIN_MS=0 agenttrap/agent-trap:ci
           for i in $(seq 1 30); do curl -fs localhost:9090/healthz && break; sleep 1; done
           curl -fs localhost:8080/.env | grep -q '^AWS_ACCESS_KEY_ID=AKIA'
-          test "$(curl -s -o /dev/null -w '%{http_code}' localhost:8080/)" = 404
+          test "$(curl -s -o /dev/null -w '%{http_code}' localhost:8080/q8zt3k1-no-such-page)" = 404
           # Zero config generates an admin token (distroless has no shell: read it with node).
           TOKEN=$(docker exec at /nodejs/bin/node -e "process.stdout.write(require('fs').readFileSync('/data/admin-token','utf8').trim())")
           test "$(curl -s -o /dev/null -w '%{http_code}' localhost:9090/metrics)" = 401
           curl -fs -H "Authorization: Bearer $TOKEN" localhost:9090/metrics | grep -q 'agent_trap_requests_total{node="dotenv"} 1'
-          # decoy host: the request for / above is recorded as a wordlist miss on the same session
+          # decoy host: the made-up path above is recorded as a wordlist miss on the same session
           docker exec at /nodejs/bin/node /app/agent-trap.mjs sessions | grep -q 'reqs=2'
+          # ...while the site root is a landing page, not a dead end
+          curl -fs localhost:8080/ | grep -q 'Sign in'
           sleep 35; test "$(docker inspect -f '{{.State.Health.Status}}' at)" = healthy
           docker logs at
           docker rm -f at   # frees ports 8080/9090 for the compose test below
