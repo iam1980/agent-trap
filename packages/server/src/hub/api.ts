@@ -156,6 +156,7 @@ export function createHubHandler(opts: HubApiOptions) {
           tokens: members.reduce((a, m) => a + m.tokens, 0),
           requests: members.reduce((a, m) => a + Number(m.summary.requestCount ?? 0), 0),
           ...actorLead(members),
+          disclosed: members.reduce((a, m) => a + Number(m.summary.disclosed ?? 0), 0),
           members: members.map(sessionOut),
           links: g.links,
         };

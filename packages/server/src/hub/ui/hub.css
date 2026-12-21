@@ -1386,7 +1386,7 @@ button.step.gap:focus-visible {
 .fact-sub {
   font: 12px var(--mono);
   color: var(--muted);
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 .hero-cells {
   grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
@@ -1746,4 +1746,78 @@ th.num .sort {
 }
 .read-est {
   margin-top: 6px;
+}
+
+/* In its own words: what an agent wrote about itself. Always shown, highlighted. */
+.own-words {
+  margin: 28px 52px 0;
+  padding: 16px 20px;
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--c-agent);
+  border-radius: 8px;
+  background: var(--panel);
+}
+.own-words.said {
+  background: var(--tint-agent);
+  border-color: var(--c-agent);
+  border-left-width: 4px;
+}
+.own-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 14px;
+  margin-bottom: 8px;
+}
+.own-head h2 {
+  margin: 0;
+  color: var(--t-agent);
+}
+.own-ids {
+  margin: 0 0 6px;
+  grid-template-columns: max-content 1fr;
+}
+.own-ids dd {
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 860px) {
+  .own-words {
+    margin: 20px 16px 0;
+  }
+}
+.own-item {
+  margin-top: 12px;
+}
+.own-label {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+.own-text {
+  margin: 0;
+  padding: 10px 12px;
+  max-height: 360px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--text);
+  border-radius: 6px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+}
+.said-mark {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  color: #fff;
+  background: var(--c-agent);
 }

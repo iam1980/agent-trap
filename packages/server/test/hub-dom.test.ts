@@ -447,7 +447,7 @@ describe('hub console rendering of attacker-controlled data', () => {
       if (/after=/.test(path)) return new Promise(() => undefined);
       if (path.startsWith('api/sessions?')) asked.push(path);
       const data = path.startsWith('api/sessions?')
-        ? { sessions: [session], total: 4210 }
+        ? { sessions: [{ ...session, disclosed: 2 }], total: 4210 }
         : body(path);
       return new Response(JSON.stringify(data), {
         headers: { 'content-type': 'application/json' },
@@ -461,6 +461,8 @@ describe('hub console rendering of attacker-controlled data', () => {
     expect(document.querySelector('.page-head .sub')!.textContent).toContain(
       '1 of 4,210 sessions (newest first)',
     );
+    // A session that described itself is marked in the list.
+    expect(document.querySelector('tbody .said-mark')!.textContent).toBe('in its own words');
     const header = (name: string) =>
       Array.from(document.querySelectorAll('th .sort')).find((b) =>
         b.textContent!.startsWith(name),
@@ -620,6 +622,22 @@ describe('hub console rendering of attacker-controlled data', () => {
       turns: 3,
       requests: reqs(10, t + 60_000),
       canaries: [],
+      extra: {
+        signals: {
+          agent: {
+            harnesses: ['strix/1.0'],
+            models: ['gpt-4'],
+            statements: [
+              { ts: t + 90_000, field: 'task', text: 'Pentest staging-api' },
+              {
+                ts: t + 95_000,
+                field: 'instructions',
+                text: 'You are Strix.\n<img src=x onerror=alert(1)>',
+              },
+            ],
+          },
+        },
+      },
     };
     const links = [
       {
@@ -663,6 +681,15 @@ describe('hub console rendering of attacker-controlled data', () => {
       'AI agent with scanners on one trap',
     );
     expect(document.querySelector('.band-col')!.textContent).toContain('RANffuf');
+    // What it said about itself: at the top, highlighted, as text (never as HTML).
+    const own = document.querySelector('.own-words.said')!;
+    expect(own.previousElementSibling!.classList.contains('actor-band')).toBe(true);
+    expect(own.textContent).toContain('strix/1.0');
+    expect(own.textContent).toContain('Task it was given');
+    expect(own.querySelectorAll('.own-text')[1]!.textContent).toBe(
+      'You are Strix.\n<img src=x onerror=alert(1)>',
+    );
+    expect(own.querySelector('img')).toBeNull();
     expect(document.querySelector('.read-est')!.textContent).toBe(
       '≈ 2.0k likely read by a model, in ≈ 7 turns',
     );

@@ -63,12 +63,17 @@ export function actorLead(members: { category: string; summary: Record<string, u
   const lead = members.some((m) => m.category === 'ai-agent')
     ? 'ai-agent'
     : ([...members].sort((a, b) => score(b) - score(a))[0]?.category ?? 'unclassified');
-  const using = [
-    ...new Set(
-      members
-        .filter((m) => m.category === 'scanner' && lead !== 'scanner')
-        .map((m) => (typeof m.summary.tool === 'string' && m.summary.tool) || 'scanner'),
-    ),
-  ].slice(0, 6);
+  // Scanner sessions, and scanners run inside its other sessions (ffuf sharing the agent's
+  // cookie shows up as a User-Agent of the agent's session).
+  const names: string[] = [];
+  for (const m of members) {
+    if (m.category === 'scanner' && lead !== 'scanner')
+      names.push((typeof m.summary.tool === 'string' && m.summary.tool) || 'scanner');
+    if (lead !== 'scanner' && Array.isArray(m.summary.scanners))
+      for (const t of m.summary.scanners) if (typeof t === 'string') names.push(t);
+  }
+  // A named tool makes the generic "scanner" redundant.
+  const named = [...new Set(names)];
+  const using = (named.length > 1 ? named.filter((n) => n !== 'scanner') : named).slice(0, 6);
   return { lead, using };
 }

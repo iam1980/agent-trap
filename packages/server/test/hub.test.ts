@@ -473,7 +473,7 @@ describe('hub probe labels', () => {
     // Strix: an agent session (low score) plus ffuf and an unnamed scanner session.
     expect(actorLead([m('scanner', 90, 'ffuf'), m('ai-agent', 60), m('scanner', 90)])).toEqual({
       lead: 'ai-agent',
-      using: ['ffuf', 'scanner'],
+      using: ['ffuf'],
     });
     // No agent among them: the strongest session decides, and scanners are not "tools".
     expect(actorLead([m('scanner', 90, 'Nuclei'), m('human', 30)])).toEqual({
@@ -481,5 +481,9 @@ describe('hub probe labels', () => {
       using: [],
     });
     expect(actorLead([])).toEqual({ lead: 'unclassified', using: [] });
+    // ffuf ran inside the agent's own session (shared cookie): still "with scanners".
+    expect(
+      actorLead([{ category: 'ai-agent', summary: { score: 70, scanners: ['ffuf'] } }]),
+    ).toEqual({ lead: 'ai-agent', using: ['ffuf'] });
   });
 });

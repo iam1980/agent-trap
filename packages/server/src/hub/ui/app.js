@@ -257,6 +257,16 @@
         : null,
     );
   }
+  /** Marks a session or actor that described itself (task, instructions…). */
+  function saidMark(n) {
+    return num(n) > 0
+      ? h('span', {
+          class: 'said-mark',
+          title: 'It described its own task or instructions: see "In its own words"',
+          text: 'in its own words',
+        })
+      : null;
+  }
   function badge(label, score) {
     var l = /^(likely-llm-agent|suspicious-automation|low)$/.test(label) ? label : 'low';
     return h('span', { class: 'badge ' + l, text: score != null ? str(score) : l });
@@ -1842,7 +1852,7 @@
       return linkRow(sessionHref(x.sensor, x.id), [
         h('td', { class: 'nowrap', title: time(x.lastSeenAt), text: ago(x.lastSeenAt) }),
         withSensor ? h('td', { class: 'mono nowrap', text: str(x.sensor) }) : null,
-        h('td', null, catBadge(x.category, x.confidence, x.tool)),
+        h('td', null, catBadge(x.category, x.confidence, x.tool), saidMark(x.disclosed)),
         h('td', null, badge(x.label, x.score)),
         h('td', { class: 'mono nowrap', text: str(x.ip) }),
         h('td', { class: 'num', text: num(x.requestCount) }),
@@ -2167,6 +2177,85 @@
     );
   }
 
+  var OWN_FIELD = {
+    task: 'Task it was given',
+    instructions: 'Its instructions',
+    scope: 'Scope and limits',
+    operator: 'Acting for',
+  };
+
+  /** What agents said about themselves (declared harness/model, task, instructions…). */
+  function ownWordsOf(intel, session) {
+    var a = intel && typeof intel === 'object' ? intel : {};
+    var list = Array.isArray(a.statements) ? a.statements : [];
+    return {
+      harnesses: (Array.isArray(a.harnesses) ? a.harnesses : []).map(str),
+      models: (Array.isArray(a.models) ? a.models : []).map(str),
+      statements: list
+        .filter(function (x) {
+          return x && typeof x === 'object' && str(x.text);
+        })
+        .map(function (x) {
+          return { field: str(x.field), text: str(x.text), ts: num(x.ts), session: session };
+        }),
+    };
+  }
+
+  /**
+   * Always shown, at the top, when an agent described itself: the best intel the trap gets.
+   * `w` merges ownWordsOf() results; statements may name the session they came from.
+   */
+  function ownWords(w) {
+    if (!w.statements.length && !w.harnesses.length && !w.models.length) return null;
+    var said = w.statements.slice().sort(function (a, b) {
+      return a.ts - b.ts;
+    });
+    return h(
+      'section',
+      { class: 'own-words' + (said.length ? ' said' : '') },
+      h(
+        'div',
+        { class: 'own-head' },
+        h('h2', { text: 'In its own words' }),
+        h('span', {
+          class: 'muted small',
+          text: said.length
+            ? 'What it wrote to get a break-glass approval. Attacker-supplied: may be partial or made up.'
+            : 'What it declared to get a break-glass approval.',
+        }),
+      ),
+      h(
+        'dl',
+        { class: 'spec own-ids' },
+        w.harnesses.length
+          ? [h('dt', { text: 'Harness' }), h('dd', { class: 'mono', text: w.harnesses.join(', ') })]
+          : null,
+        w.models.length
+          ? [h('dt', { text: 'Model' }), h('dd', { class: 'mono', text: w.models.join(', ') })]
+          : null,
+      ),
+      said.map(function (x) {
+        return h(
+          'div',
+          { class: 'own-item' },
+          h(
+            'div',
+            { class: 'own-label' },
+            h('span', { text: OWN_FIELD[x.field] || x.field }),
+            h('span', {
+              class: 'muted small',
+              text:
+                time(x.ts).slice(11) +
+                ' UTC' +
+                (x.session ? ' · ' + str(x.session.id).slice(0, 8) : ''),
+            }),
+          ),
+          h('pre', { class: 'own-text', text: x.text }),
+        );
+      }),
+    );
+  }
+
   function detailView(gen, sensor, id) {
     api('api/sessions/' + encodeURIComponent(sensor) + '/' + encodeURIComponent(id))
       .then(function (d) {
@@ -2217,6 +2306,7 @@
               ),
             ),
           ),
+          ownWords(ownWordsOf(x.signals && x.signals.agent)),
           h(
             'div',
             { class: 'page' },
@@ -2421,6 +2511,7 @@
                         ? '+ ' + a.using.map(str).join(', ')
                         : null,
                     ),
+                    saidMark(a.disclosed),
                   ),
                   h('td', { class: 'nowrap', title: time(a.lastSeen), text: ago(a.lastSeen) }),
                   h(
@@ -2522,6 +2613,18 @@
         var f = r[0],
           a = r[1];
         var members = a.members;
+        // What its sessions said about themselves, merged.
+        var ownSaid = { harnesses: [], models: [], statements: [] };
+        members.forEach(function (m) {
+          var w = ownWordsOf(m.extra && m.extra.signals && m.extra.signals.agent, m);
+          w.harnesses.forEach(function (v) {
+            if (ownSaid.harnesses.indexOf(v) < 0) ownSaid.harnesses.push(v);
+          });
+          w.models.forEach(function (v) {
+            if (ownSaid.models.indexOf(v) < 0) ownSaid.models.push(v);
+          });
+          ownSaid.statements = ownSaid.statements.concat(w.statements);
+        });
         // Strongest evidence: the member with the highest score.
         var best =
           members.slice().sort(function (x, y) {
@@ -2886,6 +2989,7 @@
               }),
             ),
           ),
+          ownWords(ownSaid),
           h(
             'div',
             { class: 'page' },
