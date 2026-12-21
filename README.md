@@ -71,6 +71,14 @@ left out of alerts: the hub looks the address up itself (Cloudflare, ipify; `--n
 that off) and counts it only while it is yours. List other boxes you test from (an agent runner, your
 office) with `npx agent-trap hub ignore add 203.0.113.7 --note "test box"`.
 
+Each attacker address (scanners and AI agents, never yours) gets a **Reputation** panel: what
+Shodan InternetDB, SANS ISC/DShield and the Spamhaus DROP lists know about it. These need no key or
+sign-up. Set `ABUSEIPDB_API_KEY` (a free AbuseIPDB account) and its abuse score shows too. Answers
+are cached for a week and each source is paced to its free tier; `--no-intel` turns lookups off. To
+share what your traps see, start the hub with `--report`: confident scanners and AI agents are
+reported to AbuseIPDB at most once a day per address. The comment never names a trap or carries
+anything a trap handed out.
+
 ![Fleet hub over four live traps: four of four online, disk free and days left per sensor, requests over 48 hours, who visited in the last 24 hours, tokens burned, and "needs your eyes" cards for addresses and networks that hit every sensor](docs/screenshots/hub-fleet.png)
 
 ![Fleet hub live feed: every request and new visitor across the sensors as it happens, with an inspector showing the session, the request and whether the client was seen on the other sensors](docs/screenshots/hub-live.png)

@@ -7,6 +7,7 @@ import { HUB_ASSETS } from './ui/assets.generated.js';
 import { actorGroups, actorId, actorLead, refKey } from './actors.js';
 import { AlertMonitor, compareVersions, newestVersion, SILENT_MS } from './alerts.js';
 import type { IgnoreEntry, OwnMatcher, SensorConfig } from './sensors.js';
+import type { IntelWorker } from './intel.js';
 import { SESSION_SORT, type HubStore, type StoredSession } from './store.js';
 
 export { actorGroups } from './actors.js';
@@ -22,6 +23,8 @@ export interface HubApiOptions {
   sensors: () => SensorConfig[];
   /** Your own addresses (hub ignore list): marked "yours", left out of alerts. */
   own?: () => OwnMatcher;
+  /** Threat intel: cached lookups per address, and reporting status. */
+  intel?: IntelWorker;
   ignore?: () => IgnoreEntry[];
   /** Required on every request when set (Bearer, or Basic with any user). */
   token?: string;
@@ -191,7 +194,15 @@ export function createHubHandler(opts: HubApiOptions) {
         requests: store.requests(s.sensor, s.id, 300).reverse(),
         canaries: store.canariesOf(s.sensor, s.id),
       }));
-    return { ...summary, members };
+    const ips = [
+      ...new Set(
+        g.members.map((m) => store.getSession(m.sensor, m.id)?.ip).filter((x): x is string => !!x),
+      ),
+    ];
+    const intel = opts.intel
+      ? Object.fromEntries(ips.slice(0, 20).map((ip) => [ip, opts.intel!.lookup(ip)]))
+      : {};
+    return { ...summary, members, intel };
   }
 
   return async (request: Request): Promise<Response> => {
@@ -257,6 +268,7 @@ export function createHubHandler(opts: HubApiOptions) {
         now: t,
         hub: opts.info ? { ...opts.info, storage: 'sqlite' } : null,
         ignore: opts.ignore?.() ?? [],
+        intel: opts.intel ? opts.intel.status() : null,
         newestVersion: newest ?? null,
         sensors,
         totals: {
@@ -363,6 +375,7 @@ export function createHubHandler(opts: HubApiOptions) {
           : null,
         linked,
         links: group?.links ?? [],
+        intel: s.ip && opts.intel ? opts.intel.lookup(s.ip) : [],
       });
     }
     if (path === '/api/traffic') {
@@ -381,6 +394,7 @@ export function createHubHandler(opts: HubApiOptions) {
       return d ? respond(200, d) : respond(404, { error: 'not found' });
     }
     if (path === '/api/canaries') return respond(200, store.canaries(1000));
+    if (path === '/api/intel/reports') return respond(200, store.intelReports(100));
     if (path === '/api/alerts') {
       const t = now();
       return respond(200, {

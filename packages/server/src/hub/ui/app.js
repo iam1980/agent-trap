@@ -257,6 +257,138 @@
         : null,
     );
   }
+  // --- threat intel (what other feeds know about an address) -----------------------------
+
+  var INTEL_ORDER = ['abuseipdb', 'isc', 'internetdb', 'spamhaus'];
+  var INTEL_NAME = {
+    abuseipdb: 'AbuseIPDB',
+    isc: 'DShield',
+    internetdb: 'Shodan',
+    spamhaus: 'Spamhaus DROP',
+  };
+  var INTEL_LINK = {
+    abuseipdb: 'https://www.abuseipdb.com/check/',
+    isc: 'https://isc.sans.edu/ipinfo/',
+    internetdb: 'https://www.shodan.io/host/',
+  };
+
+  /** One line per source: [text, bad?] where bad marks a known-hostile answer. */
+  function intelLine(r) {
+    var d = r.data || {};
+    if (r.source === 'abuseipdb') {
+      if (!num(d.reports)) return ['never reported', false];
+      return [
+        num(d.score) +
+          '% abuse · ' +
+          plural(num(d.reports), 'report', 'reports') +
+          ' by ' +
+          plural(num(d.reporters), 'user', 'users') +
+          (d.isp ? ' · ' + str(d.isp) : '') +
+          (d.usage ? ' (' + str(d.usage) + ')' : '') +
+          (d.tor ? ' · Tor' : ''),
+        num(d.score) >= 50,
+      ];
+    }
+    if (r.source === 'isc') {
+      var parts = [];
+      if (num(d.webHoneypots))
+        parts.push(
+          'seen by ' +
+            plural(num(d.webHoneypots), 'other web honeypot', 'other web honeypots') +
+            (d.webFirstSeen ? ' (' + str(d.webFirstSeen) + ' → ' + str(d.webLastSeen) + ')' : ''),
+        );
+      if (num(d.attacks) || num(d.reports))
+        parts.push(plural(num(d.attacks) || num(d.reports), 'attack', 'attacks') + ' on sensors');
+      if (d.cloud) parts.push(str(d.cloud));
+      else if (d.asName) parts.push(str(d.asName));
+      return [
+        parts.length ? parts.join(' · ') : 'not seen',
+        !!(num(d.webHoneypots) || num(d.attacks)),
+      ];
+    }
+    if (r.source === 'internetdb') {
+      if (!d.known) return ['nothing known', false];
+      var bits = [];
+      if (Array.isArray(d.ports) && d.ports.length)
+        bits.push('ports ' + d.ports.slice(0, 8).join(', '));
+      if (Array.isArray(d.tags) && d.tags.length) bits.push(d.tags.join(', '));
+      if (Array.isArray(d.vulns) && d.vulns.length)
+        bits.push(plural(d.vulns.length, 'known CVE', 'known CVEs'));
+      return [
+        bits.join(' · ') || 'no open ports seen',
+        Array.isArray(d.tags) &&
+          d.tags.some(function (t) {
+            return /scanner|compromised|malware|c2|botnet/.test(str(t));
+          }),
+      ];
+    }
+    if (r.source === 'spamhaus')
+      return d.listed ? ['listed (' + str(d.sblid) + ')', true] : ['not listed', false];
+    return [JSON.stringify(d).slice(0, 80), false];
+  }
+
+  /**
+   * What other feeds know about `ip`. "Unknown to every feed" is worth saying: a capable
+   * attacker from a clean address is what a trap catches that blocklists do not.
+   */
+  function reputation(ip, results, title) {
+    var list = (Array.isArray(results) ? results : []).slice().sort(function (a, b) {
+      return INTEL_ORDER.indexOf(a.source) - INTEL_ORDER.indexOf(b.source);
+    });
+    var lines = list.map(function (r) {
+      return { r: r, l: intelLine(r) };
+    });
+    var clean =
+      lines.length >= 2 &&
+      lines.every(function (x) {
+        return !x.l[1] && !(x.r.source === 'abuseipdb' && num((x.r.data || {}).reports));
+      });
+    return h(
+      'section',
+      { class: 'intel' },
+      h(
+        'div',
+        { class: 'stat-head' },
+        h('h2', { text: title || 'Reputation' }),
+        title ? null : h('span', { class: 'muted small mono', text: str(ip) }),
+      ),
+      clean
+        ? h('p', {
+            class: 'intel-clean',
+            title: 'No feed has this address as hostile: blocklists would let it through.',
+            text: 'Unknown to every feed',
+          })
+        : null,
+      lines.length
+        ? h(
+            'dl',
+            { class: 'spec intel-list' },
+            lines.map(function (x) {
+              var link = INTEL_LINK[x.r.source];
+              return [
+                h(
+                  'dt',
+                  null,
+                  link
+                    ? h('a', {
+                        href: link + encodeURIComponent(str(ip)),
+                        target: '_blank',
+                        rel: 'noopener noreferrer',
+                        text: INTEL_NAME[x.r.source] || x.r.source,
+                      })
+                    : INTEL_NAME[x.r.source] || x.r.source,
+                ),
+                h('dd', { class: x.l[1] ? 'bad' : null, text: x.l[0] }),
+              ];
+            }),
+          )
+        : h('p', {
+            class: 'muted small',
+            text: 'Not looked up yet. Scanners and AI agents are looked up within minutes; answers are kept for a week.',
+          }),
+    );
+  }
+
   /** Marks a session or actor from one of your own addresses (hub ignore list). */
   function yoursMark(y) {
     if (!y) return null;
@@ -2408,6 +2540,7 @@
             h(
               'aside',
               { class: 'page-side' },
+              s.yours || !s.ip ? null : reputation(s.ip, d.intel),
               h(
                 'section',
                 null,
@@ -3082,6 +3215,13 @@
             h(
               'aside',
               { class: 'page-side' },
+              a.yours
+                ? null
+                : Object.keys(a.intel || {})
+                    .slice(0, 4)
+                    .map(function (ip) {
+                      return reputation(ip, a.intel[ip], 'Reputation · ' + ip);
+                    }),
               h(
                 'section',
                 null,
@@ -3374,6 +3514,93 @@
 
   // --- Hub settings -------------------------------------------------------------------------
 
+  /** Settings: which threat-intel sources are on, and what was reported to AbuseIPDB. */
+  function intelSettings(st) {
+    var box = h('div', null);
+    var head = h('h2', { class: 'mid-title', text: 'Threat intel' });
+    if (!st) {
+      fill(box, [
+        head,
+        h('p', {
+          class: 'muted',
+          text: 'Off (started with --no-intel). Without it, attacker addresses are not looked up anywhere.',
+        }),
+      ]);
+      return box;
+    }
+    var rep = st.reporting || {};
+    var reportsBox = h('div', null);
+    fill(box, [
+      head,
+      h('p', {
+        class: 'muted',
+        text: 'Scanner and AI-agent addresses are looked up (never yours); answers are kept for a week. Sources without a key need no setup.',
+      }),
+      table(
+        [['Source'], ['Needs'], ['State'], ['Today', 'num']],
+        (st.sources || []).map(function (x) {
+          return h(
+            'tr',
+            null,
+            h('td', { text: INTEL_NAME[x.source] || str(x.source) }),
+            h('td', {
+              class: 'mono small',
+              text: x.key ? 'ABUSEIPDB_API_KEY' : 'nothing',
+            }),
+            h('td', { class: x.on ? 'ok' : 'amber', text: x.on ? 'on' : 'off (no key)' }),
+            h('td', {
+              class: 'num',
+              text:
+                x.source === 'spamhaus'
+                  ? plural(num(x.listed), 'network', 'networks')
+                  : num(x.usedToday) + (x.limit ? ' / ' + num(x.limit) : ''),
+            }),
+          );
+        }),
+        '',
+      ),
+      h('p', {
+        class: rep.on ? 'ok' : 'muted',
+        text: rep.on
+          ? 'Reporting to AbuseIPDB: on (' +
+            num(rep.today) +
+            ' / ' +
+            num(rep.limit) +
+            ' today). Confident scanners and AI agents, once a day per address, never yours; comments name no trap and nothing it handed out.'
+          : rep.asked
+            ? 'Reporting asked for (--report) but there is no AbuseIPDB key: set ABUSEIPDB_API_KEY.'
+            : 'Reporting to AbuseIPDB: off. Start the hub with --report (and a key) to share what your traps see.',
+      }),
+      reportsBox,
+    ]);
+    api('api/intel/reports')
+      .then(function (list) {
+        if (!Array.isArray(list) || !list.length) return;
+        fill(reportsBox, [
+          table(
+            [['Reported'], ['Address'], ['Categories'], ['Comment'], ['Result']],
+            list.slice(0, 30).map(function (r) {
+              return h(
+                'tr',
+                null,
+                h('td', { class: 'nowrap', title: time(r.ts), text: ago(r.ts) }),
+                h('td', { class: 'mono nowrap', text: str(r.ip) }),
+                h('td', { class: 'mono', text: str(r.categories) }),
+                h('td', { class: 'small', text: str(r.comment) }),
+                h('td', {
+                  class: r.ok ? 'ok' : 'amber',
+                  text: r.ok ? 'sent' : str(r.error) || 'failed',
+                }),
+              );
+            }),
+            '',
+          ),
+        ]);
+      })
+      .catch(function () {});
+    return box;
+  }
+
   function settingsView(gen) {
     loadFleet()
       .then(function (f) {
@@ -3484,6 +3711,7 @@
               }),
               'None yet: agent-trap hub ignore add <ip|cidr> --note "test box"',
             ),
+            intelSettings(f.intel),
             h('h2', { class: 'mid-title', text: 'Commands' }),
             h('div', { class: 'cmd' }, h('pre', { text: cmds }), copyBtn),
           ),

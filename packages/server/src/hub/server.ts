@@ -21,6 +21,7 @@ import {
 } from './sensors.js';
 import { HubStore } from './store.js';
 import { detectPublicAddresses } from './myip.js';
+import { IntelWorker, type IntelOptions } from './intel.js';
 
 export interface HubOptions {
   dir?: string;
@@ -35,6 +36,11 @@ export interface HubOptions {
    * turns it on. A function replaces the lookup (tests).
    */
   detectIp?: boolean | (() => Promise<string[]>);
+  /**
+   * Threat intel (lookups of attacker addresses; AbuseIPDB reports when asked). Off unless
+   * set: the CLI turns lookups on.
+   */
+  intel?: IntelOptions;
   /** How often sensors.json is re-read for added/removed sensors. */
   reloadMs?: number;
   log?: (m: string) => void;
@@ -132,6 +138,15 @@ export async function startHub(opts: HubOptions = {}): Promise<RunningHub> {
   const detectTimer = setInterval(() => void detectOnce(), 10 * 60_000);
   detectTimer.unref();
 
+  const intel = opts.intel
+    ? new IntelWorker(store, () => own, {
+        userAgent: `agent-trap-hub/${VERSION}`,
+        log,
+        ...opts.intel,
+      })
+    : undefined;
+  intel?.start();
+
   const alertTimer = setInterval(() => {
     try {
       alerts.current();
@@ -146,6 +161,7 @@ export async function startHub(opts: HubOptions = {}): Promise<RunningHub> {
     store,
     sensors: () => sensors,
     own: () => own,
+    ...(intel ? { intel } : {}),
     ignore: allOwn,
     ...(opts.token ? { token: opts.token } : {}),
     alerts,
@@ -205,6 +221,7 @@ export async function startHub(opts: HubOptions = {}): Promise<RunningHub> {
       clearInterval(timer);
       clearInterval(alertTimer);
       clearInterval(detectTimer);
+      intel?.stop();
       await Promise.all([...pollers.values()].map((p) => p.poller.stop()));
       await new Promise<void>((ok) => {
         server.close(() => ok());

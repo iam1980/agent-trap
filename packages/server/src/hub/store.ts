@@ -6,6 +6,7 @@
 import { chmodSync, closeSync, existsSync, mkdirSync, openSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync, type StatementSync } from 'node:sqlite';
+import type { IntelSource } from './intel.js';
 
 /** Requests kept per session (newest). */
 export const MAX_REQUESTS_PER_SESSION = 500;
@@ -104,6 +105,37 @@ CREATE TABLE IF NOT EXISTS markers (
   notified INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (core, sensor, session)
 );
+CREATE TABLE IF NOT EXISTS intel (
+  ip TEXT NOT NULL,
+  source TEXT NOT NULL,
+  fetched_at INTEGER NOT NULL,
+  ok INTEGER NOT NULL,
+  data TEXT NOT NULL,
+  PRIMARY KEY (ip, source)
+);
+CREATE TABLE IF NOT EXISTS intel_lists (
+  source TEXT PRIMARY KEY,
+  fetched_at INTEGER NOT NULL,
+  data TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS intel_usage (
+  day TEXT NOT NULL,
+  source TEXT NOT NULL,
+  n INTEGER NOT NULL,
+  PRIMARY KEY (day, source)
+);
+CREATE TABLE IF NOT EXISTS intel_reports (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts INTEGER NOT NULL,
+  ip TEXT NOT NULL,
+  sensor TEXT NOT NULL,
+  session TEXT NOT NULL,
+  categories TEXT NOT NULL,
+  comment TEXT NOT NULL,
+  ok INTEGER NOT NULL,
+  error TEXT
+);
+CREATE INDEX IF NOT EXISTS intel_reports_ip ON intel_reports (ip, ts);
 CREATE TABLE IF NOT EXISTS own_addresses (
   ip TEXT PRIMARY KEY,
   first_seen INTEGER NOT NULL,
@@ -450,6 +482,206 @@ export class HubStore {
 
   close(): void {
     this.db.close();
+  }
+
+  // --- threat intel -----------------------------------------------------------------------
+
+  intelFor(
+    ip: string,
+  ): { source: IntelSource; fetchedAt: number; ok: boolean; data: Record<string, unknown> }[] {
+    return (
+      this.db
+        .prepare(
+          'SELECT source, fetched_at, ok, data FROM intel WHERE ip = ? AND ok = 1 ORDER BY source',
+        )
+        .all(ip) as Row[]
+    ).map((r) => ({
+      source: String(r.source) as IntelSource,
+      fetchedAt: Number(r.fetched_at),
+      ok: true,
+      data: (json(r.data) as Record<string, unknown> | null) ?? {},
+    }));
+  }
+
+  putIntel(
+    ip: string,
+    source: IntelSource,
+    at: number,
+    ok: boolean,
+    data: Record<string, unknown>,
+  ) {
+    this.db
+      .prepare(
+        'INSERT INTO intel (ip, source, fetched_at, ok, data) VALUES (?, ?, ?, ?, ?) ' +
+          // A failed retry never replaces a good answer.
+          'ON CONFLICT(ip, source) DO UPDATE SET fetched_at = excluded.fetched_at, ' +
+          'ok = CASE WHEN excluded.ok = 1 THEN 1 ELSE intel.ok END, ' +
+          'data = CASE WHEN excluded.ok = 1 THEN excluded.data ELSE intel.data END',
+      )
+      .run(ip, source, at, ok ? 1 : 0, JSON.stringify(data));
+  }
+
+  /** Of `ips` (in order), those with no answer, an old answer, or a failure worth retrying. */
+  intelStale(ips: string[], source: IntelSource, freshAfter: number, retryAfter: number): string[] {
+    const q = this.db.prepare('SELECT fetched_at, ok FROM intel WHERE ip = ? AND source = ?');
+    return ips.filter((ip) => {
+      const r = q.get(ip, source) as Row | undefined;
+      if (!r) return true;
+      return Number(r.ok) === 1
+        ? Number(r.fetched_at) < freshAfter
+        : Number(r.fetched_at) < retryAfter;
+    });
+  }
+
+  intelUsage(day: string): Record<string, number> {
+    const out: Record<string, number> = {};
+    for (const r of this.db
+      .prepare('SELECT source, n FROM intel_usage WHERE day = ?')
+      .all(day) as Row[])
+      out[String(r.source)] = Number(r.n);
+    return out;
+  }
+
+  countIntel(day: string, source: string): void {
+    this.db
+      .prepare(
+        'INSERT INTO intel_usage (day, source, n) VALUES (?, ?, 1) ON CONFLICT(day, source) DO UPDATE SET n = n + 1',
+      )
+      .run(day, source);
+  }
+
+  putIntelList(source: string, list: unknown[], at: number): void {
+    this.db
+      .prepare(
+        'INSERT INTO intel_lists (source, fetched_at, data) VALUES (?, ?, ?) ' +
+          'ON CONFLICT(source) DO UPDATE SET fetched_at = excluded.fetched_at, data = excluded.data',
+      )
+      .run(source, at, JSON.stringify(list));
+  }
+
+  intelList(source: string): unknown[] | undefined {
+    const r = this.db.prepare('SELECT data FROM intel_lists WHERE source = ?').get(source) as
+      Row | undefined;
+    if (!r) return undefined;
+    const v = JSON.parse(String(r.data)) as unknown;
+    return Array.isArray(v) ? v : undefined;
+  }
+
+  intelListAt(source: string): number | undefined {
+    const r = this.db.prepare('SELECT fetched_at FROM intel_lists WHERE source = ?').get(source) as
+      Row | undefined;
+    return r ? Number(r.fetched_at) : undefined;
+  }
+
+  intelListSize(source: string): number {
+    const r = this.db
+      .prepare('SELECT json_array_length(data) AS n FROM intel_lists WHERE source = ?')
+      .get(source) as Row | undefined;
+    return r ? Number(r.n) : 0;
+  }
+
+  /** Attacker addresses active since `since` (scanners and AI agents), most active first. */
+  intelCandidates(since: number, limit: number): { ip: string; first: number; last: number }[] {
+    return (
+      this.db
+        .prepare(
+          'SELECT ip, MIN(created_at) AS f, MAX(last_seen) AS l, SUM(tokens) AS t FROM sessions ' +
+            "WHERE ip IS NOT NULL AND last_seen >= ? AND category IN ('scanner', 'ai-agent') " +
+            'GROUP BY ip ORDER BY (MAX(last_seen) / 3600000) DESC, t DESC LIMIT ?',
+        )
+        .all(since, limit) as Row[]
+    ).map((r) => ({ ip: String(r.ip), first: Number(r.f), last: Number(r.l) }));
+  }
+
+  /** Sessions worth reporting: confident scanners and AI agents seen since `since`. */
+  reportCandidates(since: number, limit: number) {
+    return (
+      this.db
+        .prepare(
+          "SELECT sensor, id, ip, created_at, last_seen, category, json_extract(summary, '$.tool') AS tool, " +
+            "CAST(json_extract(summary, '$.requestCount') AS INTEGER) AS req, " +
+            "json_extract(extra, '$.signals.loginAttempts') AS logins, " +
+            "json_array_length(json_extract(extra, '$.signals.payloadKinds')) AS payloads " +
+            "FROM sessions WHERE last_seen >= ? AND ip IS NOT NULL AND category IN ('scanner', 'ai-agent') " +
+            "AND json_extract(summary, '$.confidence') IN ('medium', 'high') " +
+            "AND CAST(json_extract(summary, '$.requestCount') AS INTEGER) >= 3 " +
+            'ORDER BY last_seen DESC LIMIT ?',
+        )
+        .all(since, limit) as Row[]
+    ).map((r) => ({
+      sensor: String(r.sensor),
+      id: String(r.id),
+      ip: String(r.ip),
+      first: Number(r.created_at),
+      last: Number(r.last_seen),
+      category: String(r.category),
+      tool: typeof r.tool === 'string' ? r.tool : null,
+      requests: Number(r.req ?? 0),
+      loginAttempts: Number(r.logins ?? 0),
+      payloads: Number(r.payloads ?? 0) > 0,
+    }));
+  }
+
+  reportedSince(ip: string, since: number): boolean {
+    return !!this.db
+      .prepare('SELECT 1 FROM intel_reports WHERE ip = ? AND ts >= ? AND ok = 1 LIMIT 1')
+      .get(ip, since);
+  }
+
+  addReport(r: {
+    ts: number;
+    ip: string;
+    sensor: string;
+    id: string;
+    categories: number[];
+    comment: string;
+    ok: boolean;
+    error?: string;
+  }): void {
+    this.db
+      .prepare(
+        'INSERT INTO intel_reports (ts, ip, sensor, session, categories, comment, ok, error) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      )
+      .run(
+        r.ts,
+        r.ip,
+        r.sensor,
+        r.id,
+        r.categories.join(','),
+        r.comment,
+        r.ok ? 1 : 0,
+        r.error ?? null,
+      );
+  }
+
+  intelReports(limit = 50) {
+    return (
+      this.db
+        .prepare(
+          'SELECT ts, ip, sensor, session, categories, comment, ok, error FROM intel_reports ORDER BY seq DESC LIMIT ?',
+        )
+        .all(limit) as Row[]
+    ).map((r) => ({
+      ts: Number(r.ts),
+      ip: String(r.ip),
+      sensor: String(r.sensor),
+      session: String(r.session),
+      categories: String(r.categories),
+      comment: String(r.comment),
+      ok: Number(r.ok) === 1,
+      ...(r.error ? { error: String(r.error) } : {}),
+    }));
+  }
+
+  /** Paths a session requested, oldest first (for a report's examples). */
+  requestPaths(sensor: string, id: string, limit: number): string[] {
+    return (
+      this.db
+        .prepare(
+          "SELECT json_extract(data, '$.path') AS path FROM requests WHERE sensor = ? AND session = ? ORDER BY idx LIMIT ?",
+        )
+        .all(sensor, id, limit) as Row[]
+    ).map((r) => String(r.path ?? ''));
   }
 
   // --- this machine's public addresses (detected) --------------------------------------

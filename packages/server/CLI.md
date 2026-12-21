@@ -16,6 +16,7 @@ npx agent-trap sessions --min-score 70
 npx agent-trap hub add zurich http://localhost:9091 --token=<hub token>   # optional fleet hub
 npx agent-trap hub                               # serve it on http://127.0.0.1:9000
 npx agent-trap hub ignore add 203.0.113.7 --note "test box"   # your own addresses: marked yours
+ABUSEIPDB_API_KEY=... npx agent-trap hub --report  # optional: AbuseIPDB scores, and report attackers
 ```
 
 See [deploy/README.md](../../deploy/README.md) for wiring it into a reverse proxy.

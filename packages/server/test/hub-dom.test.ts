@@ -556,6 +556,21 @@ describe('hub console rendering of attacker-controlled data', () => {
       canaries: [],
       actor: null,
       linked: [],
+      intel: [
+        { source: 'spamhaus', fetchedAt: now, ok: true, data: { listed: false } },
+        {
+          source: 'abuseipdb',
+          fetchedAt: now,
+          ok: true,
+          data: { score: 100, reports: 1597, reporters: 300, isp: EVIL, usage: 'Data Center' },
+        },
+        {
+          source: 'isc',
+          fetchedAt: now,
+          ok: true,
+          data: { webHoneypots: 8, webFirstSeen: '2026-11-23', webLastSeen: '2026-12-19' },
+        },
+      ],
     };
     globalThis.fetch = (async (input: string) => {
       const path = String(input);
@@ -585,6 +600,20 @@ describe('hub console rendering of attacker-controlled data', () => {
     (marks[1] as HTMLButtonElement).click();
     expect(scrolled).toBe('cap-1');
     expect(location.hash).toBe('#/s/alpha/s1');
+    // What other feeds know about the address: hostile answers stand out, sources in order.
+    const rep = document.querySelector('section.intel')!;
+    expect([...rep.querySelectorAll('dt')].map((x) => x.textContent)).toEqual([
+      'AbuseIPDB',
+      'DShield',
+      'Spamhaus DROP',
+    ]);
+    const dds = rep.querySelectorAll('dd');
+    expect(dds[0]!.className).toBe('bad');
+    expect(dds[0]!.textContent).toContain('100% abuse · 1,597 reports by 300 users');
+    expect(dds[1]!.textContent).toBe('seen by 8 other web honeypots (2026-11-23 → 2026-12-19)');
+    expect(dds[2]!.className).not.toBe('bad');
+    expect(rep.querySelector('.intel-clean')).toBeNull();
+    expect(rep.querySelector('img, script')).toBeNull();
   });
 
   it('actor page: sessions listed and linked, readable timeline, all steps on request', async () => {

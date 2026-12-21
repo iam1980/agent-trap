@@ -1832,3 +1832,21 @@ th.num .sort {
   white-space: nowrap;
   letter-spacing: 0.02em;
 }
+
+/* Threat intel: what other feeds know about an address. */
+.intel-list dd.bad {
+  color: var(--bad);
+}
+.intel-list dt a {
+  color: inherit;
+  text-decoration: underline dotted;
+}
+.intel-clean {
+  margin: 4px 0 10px;
+  padding: 4px 10px;
+  display: inline-block;
+  border-radius: 999px;
+  font: 600 12px var(--mono);
+  color: var(--t-agent);
+  background: var(--tint-agent);
+}

@@ -38,10 +38,13 @@ Usage:
   agent-trap healthcheck                  exit 0 if the local server answers (for Docker HEALTHCHECK)
 
 Fleet hub (optional; runs on your own machine and reads your traps' read-only API):
-  agent-trap hub [--port 9000] [--host 127.0.0.1] [--token T] [--no-detect-ip]
+  agent-trap hub [--port 9000] [--host 127.0.0.1] [--token T] [--no-detect-ip] [--no-intel] [--report]
                                           serve the fleet console (a non-loopback --host needs --token);
                                           this machine's public address is detected (Cloudflare,
-                                          ipify) and its sessions count as yours while it is
+                                          ipify) and its sessions count as yours while it is.
+                                          Attacker addresses are looked up (Shodan InternetDB, SANS
+                                          ISC/DShield, Spamhaus DROP; AbuseIPDB if ABUSEIPDB_API_KEY
+                                          is set); --report also reports them to AbuseIPDB
   agent-trap hub add <name> <url> [--token T] [--region R] [--public URL]
                                           add or replace a sensor; url is its admin API (e.g. an SSH
                                           tunnel http://localhost:9091), token its /data/hub-token
@@ -113,6 +116,8 @@ async function main(argv: string[]): Promise<number> {
       public: { type: 'string' },
       note: { type: 'string' },
       'no-detect-ip': { type: 'boolean' },
+      'no-intel': { type: 'boolean' },
+      report: { type: 'boolean' },
       help: { type: 'boolean', short: 'h' },
     },
   });
@@ -251,6 +256,17 @@ async function main(argv: string[]): Promise<number> {
   }
 }
 
+/** An AbuseIPDB key from the environment, under its usual names. */
+function abuseKey(): string | undefined {
+  const k = (
+    process.env.ABUSEIPDB_API_KEY ??
+    process.env.ABUSEIPDB_KEY ??
+    process.env.ABUSE_IPDB ??
+    ''
+  ).trim();
+  return /^[A-Za-z0-9]{40,128}$/.test(k) ? k : undefined;
+}
+
 async function hub(
   rest: string[],
   values: {
@@ -262,6 +278,8 @@ async function hub(
     public?: string;
     note?: string;
     'no-detect-ip'?: boolean;
+    'no-intel'?: boolean;
+    report?: boolean;
   },
 ): Promise<number> {
   const dir = hubDir(values.dir);
@@ -280,6 +298,16 @@ async function hub(
         host: values.host ?? process.env.AGENT_TRAP_HUB_HOST ?? '127.0.0.1',
         // This machine's public address counts as yours (it is how you test your traps).
         detectIp: !values['no-detect-ip'] && process.env.AGENT_TRAP_HUB_DETECT_IP !== '0',
+        // Lookups of attacker addresses need no key; AbuseIPDB joins when one is set.
+        // Reporting to AbuseIPDB only with --report (it publishes what your traps saw).
+        ...(values['no-intel'] || process.env.AGENT_TRAP_HUB_INTEL === '0'
+          ? {}
+          : {
+              intel: {
+                ...(abuseKey() ? { abuseipdbKey: abuseKey() } : {}),
+                report: !!values.report || process.env.AGENT_TRAP_HUB_REPORT === '1',
+              },
+            }),
         ...((values.token ?? process.env.AGENT_TRAP_HUB_UI_TOKEN)
           ? { token: values.token ?? process.env.AGENT_TRAP_HUB_UI_TOKEN }
           : {}),
