@@ -2342,7 +2342,12 @@
                     h('p', {
                       class: 'muted',
                       text:
-                        'Canary credentials tie this session to ' +
+                        ((d.links || []).some(function (l) {
+                          return l.via !== 'marker';
+                        })
+                          ? 'Canary credentials'
+                          : 'Links and hints the trap handed out') +
+                        ' tie this session to ' +
                         plural(d.linked.length, 'other session', 'other sessions') +
                         '.',
                     }),
@@ -2669,6 +2674,8 @@
         var issued = [],
           reused = [];
         a.links.forEach(function (l) {
+          // Followed-link ties have no canary moment to mark on the timeline.
+          if (l.via === 'marker') return;
           issued.push({ sensor: l.issuedOn.sensor, ts: num(l.issuedAt), kind: l.kind });
           var user = members.filter(function (m) {
             return m.sensor === l.seenOn.sensor && m.id === l.seenOn.id;
@@ -3141,7 +3148,22 @@
                         : fps.length + ' different order hashes',
                 }),
                 h('dt', { text: 'CANARIES' }),
-                h('dd', { text: canIssued + ' issued · ' + a.links.length + ' reused' }),
+                h('dd', {
+                  text: (function () {
+                    var followed = a.links.filter(function (l) {
+                      return l.via === 'marker';
+                    }).length;
+                    return (
+                      canIssued +
+                      ' issued · ' +
+                      (a.links.length - followed) +
+                      ' reused' +
+                      (followed
+                        ? ' · ' + followed + ' followed link' + (followed === 1 ? '' : 's')
+                        : '')
+                    );
+                  })(),
+                }),
               ),
             ),
           ),

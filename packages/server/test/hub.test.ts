@@ -18,7 +18,7 @@ import {
 } from '../src/hub/sensors.js';
 import { startHub, type RunningHub } from '../src/hub/server.js';
 import { HubStore } from '../src/hub/store.js';
-import { actorLead } from '../src/hub/actors.js';
+import { actorGroups, actorLead } from '../src/hub/actors.js';
 import { detectPublicAddresses } from '../src/hub/myip.js';
 
 const SECRET = 'fleet-shared-secret-0123456789abcdef';
@@ -548,6 +548,40 @@ describe('hub probe labels', () => {
     store.syncPage('c', 3, false, 0, t0);
     expect(store.syncProgress('c', t0)).toEqual({ active: false });
     store.close();
+  });
+
+  it("ties sessions the trap linked (a followed link), but not one scan's UA-rotation fragments", () => {
+    const store = new HubStore(':memory:');
+    const put = (id: string, signals: Record<string, unknown>, at = 1000) =>
+      store.putSession({
+        sensor: 'a',
+        id,
+        summary: { id },
+        extra: { signals },
+        category: 'ai-agent',
+        ip: '198.51.100.1',
+        createdAt: at,
+        lastSeen: at + 10,
+        tokens: 0,
+        reqNext: 0,
+        canaryReuse: 0,
+      });
+    // The agent's main session came back with a hint handed to its other session.
+    put('s-main', { linkedSessions: ['s-side', 's-gone'] });
+    put('s-side', { linkedSessions: [] }, 500);
+    // A scanner rotating User-Agents: its fragments point at the main scan session.
+    put('s-scan', { uaRotation: 6, linkedSessions: ['s-frag'] });
+    put('s-frag', { rotationOf: 's-scan', uaRotation: 6, linkedSessions: ['s-scan'] });
+    const links = store.links();
+    expect(links).toEqual([
+      expect.objectContaining({
+        via: 'marker',
+        issuedOn: { sensor: 'a', id: 's-side' },
+        seenOn: { sensor: 'a', id: 's-main' },
+        issuedAt: 500,
+      }),
+    ]);
+    expect(actorGroups(links)).toHaveLength(1);
   });
 
   it('sorts and filters sessions in the database', () => {

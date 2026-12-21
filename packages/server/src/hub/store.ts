@@ -158,6 +158,11 @@ export interface Link {
   issuedOn: SessionRef;
   seenOn: SessionRef;
   issuedAt: number;
+  /**
+   * "marker": not a credential, but something else the trap handed only to `issuedOn` (a
+   * link, an encoded hint, a ticket id) that `seenOn` came back with. Same client either way.
+   */
+  via?: 'marker';
 }
 
 /** Disk samples older than this are ignored by the trend. */
@@ -699,9 +704,67 @@ export class HubStore {
     for (const c of cores) if (typeof c === 'string') this.st.putMarker!.run(c, sensor, session);
   }
 
-  /** Every place a canary issued to one session was presented by another session. */
+  /**
+   * Every tie between two sessions: a canary issued to one and presented by the other, and
+   * the trap's own links (the other came back with a link or hint only the first was given).
+   */
   links(): Link[] {
-    return (this.st.links!.all() as Row[]).map(toLink);
+    const out = (this.st.links!.all() as Row[]).map(toLink);
+    const seen = new Set(
+      out.map((l) => `${l.issuedOn.sensor}\u0000${l.issuedOn.id}\u0000${l.seenOn.id}`),
+    );
+    for (const l of this.markerLinks()) {
+      const k = `${l.issuedOn.sensor}\u0000${l.issuedOn.id}\u0000${l.seenOn.id}`;
+      if (!seen.has(k)) {
+        seen.add(k);
+        out.push(l);
+      }
+    }
+    return out;
+  }
+
+  /**
+   * The trap's linkedSessions (same sensor). Fragments of a User-Agent-rotating scan are
+   * linked that way too; they are one scan, not an actor, so they are left out.
+   */
+  private markerLinks(): Link[] {
+    const rows = this.db
+      .prepare(
+        "SELECT sensor, id, json_extract(extra, '$.signals.linkedSessions') AS ls " +
+          'FROM sessions WHERE extra IS NOT NULL ' +
+          "AND json_array_length(json_extract(extra, '$.signals.linkedSessions')) > 0 " +
+          "AND json_extract(extra, '$.signals.rotationOf') IS NULL " +
+          "AND COALESCE(json_extract(extra, '$.signals.uaRotation'), 0) = 0",
+      )
+      .all() as Row[];
+    const target = this.db.prepare(
+      "SELECT created_at, json_extract(extra, '$.signals.rotationOf') AS rot, " +
+        "COALESCE(json_extract(extra, '$.signals.uaRotation'), 0) AS uar FROM sessions WHERE sensor = ? AND id = ?",
+    );
+    const out: Link[] = [];
+    for (const r of rows) {
+      let ids: unknown;
+      try {
+        ids = JSON.parse(String(r.ls));
+      } catch {
+        continue;
+      }
+      if (!Array.isArray(ids)) continue;
+      for (const other of ids.slice(0, 50)) {
+        if (typeof other !== 'string' || other === r.id) continue;
+        const t = target.get(r.sensor as string, other) as Row | undefined;
+        if (!t || t.rot != null || Number(t.uar) > 0) continue;
+        out.push({
+          core: `link:${other}:${String(r.id)}`,
+          kind: 'followed link',
+          issuedOn: { sensor: String(r.sensor), id: other },
+          seenOn: { sensor: String(r.sensor), id: String(r.id) },
+          issuedAt: Number(t.created_at),
+          via: 'marker',
+        });
+      }
+    }
+    return out;
   }
 
   /** Links formed since the last call (whichever side was synced last). */

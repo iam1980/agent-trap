@@ -1,4 +1,4 @@
-/** Actors: sessions joined by canary links, possibly across sensors. */
+/** Actors: sessions joined by canary links (or links the trap handed out), possibly across sensors. */
 import type { Link, SessionRef } from './store.js';
 
 export function refKey(r: SessionRef): string {
