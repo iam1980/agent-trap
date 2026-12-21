@@ -260,7 +260,9 @@ export function classifySession(s: SessionRecord): Classification5 {
 
   // --- Vulnerability scanner: wordlists, payloads, no engagement -----------------------
   if (scannerClient) add('scanner', 40, `MCP client names itself a scanner ("${scannerClient}")`);
-  const scanTool = match(SCANNER_TOOLS, ua);
+  // Any User-Agent the session used: a script fetching from the same session afterwards
+  // does not make the ffuf run before it anonymous.
+  const scanTool = scanToolOf([ua, ...s.userAgents]);
   if (scanTool) add('scanner', 60, `User-Agent of a known scanner (${scanTool})`);
   if (payloads.length)
     add(

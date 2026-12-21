@@ -223,6 +223,20 @@ describe('classification: who is this?', () => {
     expect(JSON.stringify(user.score)).toMatch(/HTTP clients/);
   });
 
+  it('keeps the scanner name when later requests in the session come from another client', async () => {
+    const { trap } = makeTrap();
+    const c = { ip: '198.51.100.42', ua: 'Fuzz Faster U Fool v2.1.0-dev' };
+    await hit(trap, c, '/');
+    for (const p of SCAN_PATHS.slice(0, 10)) await hit(trap, c, p);
+    await hit(trap, { ...c, ua: 'python-requests/2.34.2' }, '/api/internal/v1/users');
+    const all = await trap.storage.listSessions();
+    expect(all).toHaveLength(1);
+    const s = all[0]!;
+    expect((await trap.getSession(s.id))!.userAgents).toContain('python-requests/2.34.2');
+    expect(s.category).toBe('scanner');
+    expect(s.tool).toBe('ffuf');
+  });
+
   it('a single anonymous request stays unclassified', async () => {
     const { trap } = makeTrap();
     await hit(trap, { ip: '203.0.113.80', ua: 'curl/8.5' }, '/.env');
