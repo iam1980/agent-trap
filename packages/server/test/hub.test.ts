@@ -7,6 +7,8 @@ import { startServer, type RunningServer } from '../src/server.js';
 import {
   addIgnore,
   addSensor,
+  detectedEntries,
+  OWN_MARGIN_MS,
   ownMatcher,
   parseCidr,
   readIgnore,
@@ -17,6 +19,7 @@ import {
 import { startHub, type RunningHub } from '../src/hub/server.js';
 import { HubStore } from '../src/hub/store.js';
 import { actorLead } from '../src/hub/actors.js';
+import { detectPublicAddresses } from '../src/hub/myip.js';
 
 const SECRET = 'fleet-shared-secret-0123456789abcdef';
 const HUB_TOKEN = 'hub-read-token-0123456789';
@@ -371,6 +374,70 @@ describe('hub ignore list (your own addresses)', { timeout: 20_000 }, () => {
     expect(m('')).toBeUndefined();
     expect(m(null)).toBeUndefined();
     expect(m('not-an-ip')).toBeUndefined();
+  });
+
+  it('a detected address is yours only while it was (providers hand addresses on)', () => {
+    const t = 1_800_000_000_000;
+    const m = ownMatcher([
+      ...detectedEntries([{ ip: '198.51.100.9', firstSeen: t, lastSeen: t + 3_600_000 }]),
+      { cidr: '203.0.113.7/32', added: 1 },
+    ]);
+    expect(m('198.51.100.9', [t + 60_000, t + 120_000])?.note).toBe('this machine (detected)');
+    // Within the margin either side: detection runs every 10 minutes.
+    expect(m('198.51.100.9', [t - OWN_MARGIN_MS + 1, t - OWN_MARGIN_MS + 1])).toBeDefined();
+    expect(m('198.51.100.9', [t + 3_600_000 + OWN_MARGIN_MS - 1, t + 4 * 3_600_000])).toBeDefined();
+    // Long before or after: someone else had (or has) the address.
+    expect(m('198.51.100.9', [t - 86_400_000, t - 2 * OWN_MARGIN_MS])).toBeUndefined();
+    expect(m('198.51.100.9', [t + 86_400_000, t + 86_500_000])).toBeUndefined();
+    expect(m('198.51.100.9')).toBeUndefined();
+    // Listed addresses are always yours.
+    expect(m('203.0.113.7', [0, 1])).toBeDefined();
+    expect(m('203.0.113.7')).toBeDefined();
+  });
+
+  it('detects public addresses from the answers it trusts', async () => {
+    const answers: Record<string, string | Error> = {
+      'https://1.1.1.1/cdn-cgi/trace': 'fl=1\nh=1.1.1.1\nip=198.51.100.9\nts=1\n',
+      'https://[2606:4700:4700::1111]/cdn-cgi/trace': new Error('no IPv6 here'),
+      'https://api.ipify.org': '198.51.100.9',
+      'https://api64.ipify.org': '192.168.1.10', // a proxy's private address: not yours on the internet
+    };
+    const fake = async (url: string) => {
+      const a = answers[url];
+      if (a instanceof Error || a === undefined) throw a ?? new Error('unexpected');
+      return new Response(a);
+    };
+    expect(await detectPublicAddresses(fake)).toEqual(['198.51.100.9']);
+    expect(
+      await detectPublicAddresses(async () => new Response('<html>captive portal</html>')),
+    ).toEqual([]);
+    expect(await detectPublicAddresses(async () => new Response('x', { status: 500 }))).toEqual([]);
+  });
+
+  it('the hub marks sessions from its own detected address as yours', async () => {
+    const a = await trap();
+    await fetch(`${a.base}/.env`, { headers: UA });
+    const dir = mkdtempSync(join(tmpdir(), 'agent-trap-hub-'));
+    addSensor(dir, { name: 'alpha', url: a.admin, token: HUB_TOKEN });
+    const h = await startHub({
+      dir,
+      port: 0,
+      reloadMs: 100,
+      log: () => undefined,
+      poller: { waitSec: 1, healthIntervalMs: 200, maxBackoffMs: 300 },
+      detectIp: async () => ['127.0.0.1'],
+    });
+    hubs.push(h);
+    const get = async <T>(path: string) => (await (await fetch(h.url + path)).json()) as T;
+    const list = await until(async () => {
+      const x = await get<{ yours?: { note?: string } }[]>('api/sessions?ip=127.0.0.1');
+      return x.length > 0 && x;
+    });
+    expect(list[0]!.yours?.note).toBe('this machine (detected)');
+    const f = await get<{ ignore: { cidr: string; from?: number }[] }>('api/fleet');
+    expect(f.ignore).toEqual([
+      expect.objectContaining({ cidr: '127.0.0.1/32', from: expect.any(Number) }),
+    ]);
   });
 
   it('lives in sensors.json next to the sensors, and neither list wipes the other', () => {

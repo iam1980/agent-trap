@@ -38,8 +38,10 @@ Usage:
   agent-trap healthcheck                  exit 0 if the local server answers (for Docker HEALTHCHECK)
 
 Fleet hub (optional; runs on your own machine and reads your traps' read-only API):
-  agent-trap hub [--port 9000] [--host 127.0.0.1] [--token T]
-                                          serve the fleet console (a non-loopback --host needs --token)
+  agent-trap hub [--port 9000] [--host 127.0.0.1] [--token T] [--no-detect-ip]
+                                          serve the fleet console (a non-loopback --host needs --token);
+                                          this machine's public address is detected (Cloudflare,
+                                          ipify) and its sessions count as yours while it is
   agent-trap hub add <name> <url> [--token T] [--region R] [--public URL]
                                           add or replace a sensor; url is its admin API (e.g. an SSH
                                           tunnel http://localhost:9091), token its /data/hub-token
@@ -110,6 +112,7 @@ async function main(argv: string[]): Promise<number> {
       region: { type: 'string' },
       public: { type: 'string' },
       note: { type: 'string' },
+      'no-detect-ip': { type: 'boolean' },
       help: { type: 'boolean', short: 'h' },
     },
   });
@@ -258,6 +261,7 @@ async function hub(
     region?: string;
     public?: string;
     note?: string;
+    'no-detect-ip'?: boolean;
   },
 ): Promise<number> {
   const dir = hubDir(values.dir);
@@ -274,6 +278,8 @@ async function hub(
         dir,
         port,
         host: values.host ?? process.env.AGENT_TRAP_HUB_HOST ?? '127.0.0.1',
+        // This machine's public address counts as yours (it is how you test your traps).
+        detectIp: !values['no-detect-ip'] && process.env.AGENT_TRAP_HUB_DETECT_IP !== '0',
         ...((values.token ?? process.env.AGENT_TRAP_HUB_UI_TOKEN)
           ? { token: values.token ?? process.env.AGENT_TRAP_HUB_UI_TOKEN }
           : {}),

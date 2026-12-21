@@ -51,7 +51,7 @@ function respond(status: number, body: unknown, extra: Record<string, string> = 
 const sleep = (ms: number) => new Promise((ok) => setTimeout(ok, ms));
 
 function sessionOut(s: StoredSession, own?: OwnMatcher) {
-  const mine = own?.(s.ip);
+  const mine = own?.(s.ip, [s.createdAt, s.lastSeen]);
   return {
     sensor: s.sensor,
     ...s.summary,
@@ -136,7 +136,8 @@ export function createHubHandler(opts: HubApiOptions) {
     for (const e of store.eventsOfType(['canary.reused'], now() - DAY, 20)) {
       const d = e.data as { crossSensor?: boolean; kind?: string; issuedOn?: { sensor: string } };
       if (!d.crossSensor || !e.session) continue;
-      if (ownOf()(store.getSession(e.sensor, e.session)?.ip)) continue;
+      const who = store.getSession(e.sensor, e.session);
+      if (who && ownOf()(who.ip, [who.createdAt, who.lastSeen])) continue;
       const g = actorGroups(links).find((x) =>
         x.members.some((m) => refKey(m) === refKey({ sensor: e.sensor, id: e.session! })),
       );
@@ -169,7 +170,7 @@ export function createHubHandler(opts: HubApiOptions) {
           requests: members.reduce((a, m) => a + Number(m.summary.requestCount ?? 0), 0),
           ...actorLead(members),
           disclosed: members.reduce((a, m) => a + Number(m.summary.disclosed ?? 0), 0),
-          yours: members.some((m) => !!ownOf()(m.ip)),
+          yours: members.some((m) => !!ownOf()(m.ip, [m.createdAt, m.lastSeen])),
           members: members.map(out),
           links: g.links,
         };

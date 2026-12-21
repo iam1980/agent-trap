@@ -104,6 +104,11 @@ CREATE TABLE IF NOT EXISTS markers (
   notified INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (core, sensor, session)
 );
+CREATE TABLE IF NOT EXISTS own_addresses (
+  ip TEXT PRIMARY KEY,
+  first_seen INTEGER NOT NULL,
+  last_seen INTEGER NOT NULL
+);
 `;
 
 export interface SensorState {
@@ -440,6 +445,30 @@ export class HubStore {
 
   close(): void {
     this.db.close();
+  }
+
+  // --- this machine's public addresses (detected) --------------------------------------
+
+  /** Record that `ip` is this machine's public address now. */
+  noteOwnAddress(ip: string, now: number): void {
+    this.db
+      .prepare(
+        'INSERT INTO own_addresses (ip, first_seen, last_seen) VALUES (?, ?, ?) ' +
+          'ON CONFLICT(ip) DO UPDATE SET last_seen = MAX(last_seen, excluded.last_seen)',
+      )
+      .run(ip, now, now);
+  }
+
+  ownAddresses(): { ip: string; firstSeen: number; lastSeen: number }[] {
+    return (
+      this.db
+        .prepare('SELECT ip, first_seen, last_seen FROM own_addresses ORDER BY last_seen DESC')
+        .all() as Row[]
+    ).map((r) => ({
+      ip: String(r.ip),
+      firstSeen: Number(r.first_seen),
+      lastSeen: Number(r.last_seen),
+    }));
   }
 
   // --- sensors ---------------------------------------------------------------------

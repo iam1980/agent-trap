@@ -3438,17 +3438,26 @@
             h('h2', { class: 'mid-title', text: 'Your addresses' }),
             h('p', {
               class: 'muted',
-              text: 'Sessions from these are marked yours, left out of alerts and never looked up or reported to outside services. Add your test boxes and office here.',
+              text: "Sessions from these are marked yours, left out of alerts and never looked up or reported to outside services. This machine's public address is detected by itself; add your test boxes and office with the command below.",
             }),
             table(
-              [['Address or network'], ['Note'], ['Added']],
+              [['Address or network'], ['Note'], ['Yours']],
               (Array.isArray(f.ignore) ? f.ignore : []).map(function (e) {
+                var detected = e.from != null;
                 return h(
                   'tr',
                   null,
                   h('td', { class: 'mono nowrap', text: str(e.cidr) }),
                   h('td', { text: str(e.note) || '—' }),
-                  h('td', { class: 'nowrap', text: e.added ? ago(e.added) : '—' }),
+                  h('td', {
+                    class: 'nowrap',
+                    title: detected
+                      ? 'Detected: sessions count as yours only while this was your address (±30 min)'
+                      : 'Listed: always yours',
+                    text: detected
+                      ? time(e.from).slice(0, 16) + ' → ' + (e.until ? ago(e.until) : 'now')
+                      : 'always',
+                  }),
                 );
               }),
               'None yet: agent-trap hub ignore add <ip|cidr> --note "test box"',

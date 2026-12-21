@@ -10,6 +10,7 @@ import { createHubHandler } from './api.js';
 import { AlertMonitor } from './alerts.js';
 import { SensorPoller, type PollerOptions } from './poller.js';
 import {
+  detectedEntries,
   hubDir,
   ownMatcher,
   readIgnore,
@@ -19,6 +20,7 @@ import {
   type SensorConfig,
 } from './sensors.js';
 import { HubStore } from './store.js';
+import { detectPublicAddresses } from './myip.js';
 
 export interface HubOptions {
   dir?: string;
@@ -27,6 +29,12 @@ export interface HubOptions {
   /** Required for any host other than loopback. */
   token?: string;
   poller?: PollerOptions;
+  /**
+   * Find this machine's public addresses (Cloudflare trace, ipify) at start and every 10
+   * minutes, and treat sessions from them as yours while they were. Off unless set: the CLI
+   * turns it on. A function replaces the lookup (tests).
+   */
+  detectIp?: boolean | (() => Promise<string[]>);
   /** How often sensors.json is re-read for added/removed sensors. */
   reloadMs?: number;
   log?: (m: string) => void;
@@ -58,6 +66,11 @@ export async function startHub(opts: HubOptions = {}): Promise<RunningHub> {
   let sensors: SensorConfig[] = [];
   let ignore: IgnoreEntry[] = [];
   let own = ownMatcher([]);
+  const allOwn = () => [...ignore, ...detectedEntries(store.ownAddresses())];
+  const rebuildOwn = () => {
+    own = ownMatcher(allOwn());
+    alerts.invalidate();
+  };
   let mtime = -1;
   // Conditions are evaluated on a timer too (below), so their history is kept with no console open.
   const alerts = new AlertMonitor(
@@ -74,8 +87,7 @@ export async function startHub(opts: HubOptions = {}): Promise<RunningHub> {
     try {
       sensors = readSensors(dir);
       ignore = readIgnore(dir);
-      own = ownMatcher(ignore);
-      alerts.invalidate();
+      rebuildOwn();
     } catch (e) {
       log(`agent-trap hub: cannot read sensors.json: ${(e as Error).message}`);
       return;
@@ -99,6 +111,27 @@ export async function startHub(opts: HubOptions = {}): Promise<RunningHub> {
   const timer = setInterval(() => void reload(), opts.reloadMs ?? 5000);
   timer.unref();
 
+  const detect =
+    typeof opts.detectIp === 'function'
+      ? opts.detectIp
+      : opts.detectIp
+        ? () => detectPublicAddresses()
+        : undefined;
+  const detectOnce = async () => {
+    if (!detect) return;
+    try {
+      const ips = await detect();
+      const t = Date.now();
+      for (const ip of ips) store.noteOwnAddress(ip, t);
+      if (ips.length) rebuildOwn();
+    } catch (e) {
+      log(`agent-trap hub: address detection failed: ${(e as Error).message}`);
+    }
+  };
+  await detectOnce();
+  const detectTimer = setInterval(() => void detectOnce(), 10 * 60_000);
+  detectTimer.unref();
+
   const alertTimer = setInterval(() => {
     try {
       alerts.current();
@@ -113,7 +146,7 @@ export async function startHub(opts: HubOptions = {}): Promise<RunningHub> {
     store,
     sensors: () => sensors,
     own: () => own,
-    ignore: () => ignore,
+    ignore: allOwn,
     ...(opts.token ? { token: opts.token } : {}),
     alerts,
     info: {
@@ -171,6 +204,7 @@ export async function startHub(opts: HubOptions = {}): Promise<RunningHub> {
     close: async () => {
       clearInterval(timer);
       clearInterval(alertTimer);
+      clearInterval(detectTimer);
       await Promise.all([...pollers.values()].map((p) => p.poller.stop()));
       await new Promise<void>((ok) => {
         server.close(() => ok());

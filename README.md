@@ -66,9 +66,10 @@ npx agent-trap hub add zurich http://localhost:9091 --token=<its /data/hub-token
 npx agent-trap hub    # http://127.0.0.1:9000
 ```
 
-Testing your own traps (an agent you run, a scanner from your office)? List those addresses with
-`npx agent-trap hub ignore add 203.0.113.7 --note "test box"`: their sessions are marked **yours**
-and left out of alerts, so your tests never look like attacks.
+Testing your own traps? Sessions from the hub machine's public address are marked **yours** and
+left out of alerts: the hub looks the address up itself (Cloudflare, ipify; `--no-detect-ip` turns
+that off) and counts it only while it is yours. List other boxes you test from (an agent runner, your
+office) with `npx agent-trap hub ignore add 203.0.113.7 --note "test box"`.
 
 ![Fleet hub over four live traps: four of four online, disk free and days left per sensor, requests over 48 hours, who visited in the last 24 hours, tokens burned, and "needs your eyes" cards for addresses and networks that hit every sensor](docs/screenshots/hub-fleet.png)
 

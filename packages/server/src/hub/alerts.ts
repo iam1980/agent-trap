@@ -200,7 +200,8 @@ export function evaluate(
     const issuer = store.getSession(d.issuedOn.sensor, d.issuedOn.id);
     const user = store.getSession(e.sensor, e.session);
     // Your own tests reusing what the trap gave them are not news.
-    if (own(user?.ip) || own(issuer?.ip)) continue;
+    const mine = (s: typeof user) => !!s && !!own(s.ip, [s.createdAt, s.lastSeen]);
+    if (mine(user) || mine(issuer)) continue;
     const issuedAt = d.issuedAt || issuer?.createdAt;
     const newAddr = issuer && user && issuer.ip !== user.ip;
     const actor = actorFor(e.sensor, e.session);
@@ -227,7 +228,9 @@ export function evaluate(
   }
 
   // 2. Scanner campaigns across sensors (sessions active in the last 24 h).
-  for (const c of findCampaigns(store.recentSessionPaths(day).filter((s) => !own(s.ip)))) {
+  for (const c of findCampaigns(
+    store.recentSessionPaths(day).filter((s) => !own(s.ip, [s.start, s.start])),
+  )) {
     const t = campaignText(c);
     out.push({
       key: `campaign:${c.key}`,

@@ -59,6 +59,42 @@ export function writeSensors(dir: string, sensors: SensorConfig[]): void {
   writeRaw(dir, { ...readRaw(dir), sensors });
 }
 
+export const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/;
+
+export function addSensor(dir: string, s: SensorConfig): SensorConfig[] {
+  if (!NAME_RE.test(s.name))
+    throw new Error('sensor name: letters, digits, ".", "_" or "-", up to 40 characters');
+  const u = new URL(s.url);
+  if (u.protocol !== 'http:' && u.protocol !== 'https:')
+    throw new Error('sensor url must be http(s)');
+  const url = u.origin + u.pathname.replace(/\/+$/, '');
+  let pub: string | undefined;
+  if (s.public) {
+    const p = new URL(/^[a-z]+:\/\//i.test(s.public) ? s.public : `https://${s.public}`);
+    if (p.protocol !== 'http:' && p.protocol !== 'https:')
+      throw new Error('sensor public url must be http(s)');
+    pub = p.origin;
+  }
+  const list = readSensors(dir).filter((x) => x.name !== s.name);
+  list.push({
+    name: s.name,
+    url,
+    ...(s.token ? { token: s.token } : {}),
+    ...(s.region ? { region: s.region } : {}),
+    ...(pub ? { public: pub } : {}),
+  });
+  writeSensors(dir, list);
+  return list;
+}
+
+export function removeSensor(dir: string, name: string): boolean {
+  const list = readSensors(dir);
+  const next = list.filter((x) => x.name !== name);
+  if (next.length === list.length) return false;
+  writeSensors(dir, next);
+  return true;
+}
+
 // --- your own addresses ---------------------------------------------------------------------
 
 /**
@@ -70,6 +106,9 @@ export interface IgnoreEntry {
   cidr: string;
   note?: string;
   added: number;
+  /** Detected (not listed): yours only from `from` to `until`. */
+  from?: number;
+  until?: number;
 }
 
 /** "203.0.113.7" or "203.0.113.0/24" (IPv4 or IPv6) → "203.0.113.0/24"-style, or an error. */
@@ -133,8 +172,18 @@ export function removeIgnore(dir: string, value: string): boolean {
   return true;
 }
 
-/** Which entry, if any, covers an address. Built once per list; cheap per lookup. */
-export type OwnMatcher = (ip: string | null | undefined) => IgnoreEntry | undefined;
+/**
+ * Which entry, if any, covers an address. `when` is the session's [first, last] activity:
+ * a detected address (one with `from`/`until`) only counts while it was yours, because
+ * providers hand addresses on. Listed addresses always count.
+ */
+export type OwnMatcher = (
+  ip: string | null | undefined,
+  when?: [number, number],
+) => IgnoreEntry | undefined;
+
+/** Slack around a detected address's known period (detection runs every few minutes). */
+export const OWN_MARGIN_MS = 30 * 60_000;
 
 export function ownMatcher(list: IgnoreEntry[]): OwnMatcher {
   const blocks = list.map((e) => {
@@ -143,47 +192,38 @@ export function ownMatcher(list: IgnoreEntry[]): OwnMatcher {
     b.addSubnet(ip, prefix, v === 4 ? 'ipv4' : 'ipv6');
     return { e, b, v };
   });
-  return (addr) => {
+  return (addr, when) => {
     if (!addr) return undefined;
     const ip = addr.replace(/^::ffff:(?=\d+\.)/i, '');
     const v = isIP(ip);
     if (!v) return undefined;
-    return blocks.find((x) => x.v === v && x.b.check(ip, v === 4 ? 'ipv4' : 'ipv6'))?.e;
+    return blocks.find((x) => {
+      if (x.v !== v || !x.b.check(ip, v === 4 ? 'ipv4' : 'ipv6')) return false;
+      if (x.e.from === undefined) return true;
+      if (!when) return false;
+      return (
+        when[1] >= x.e.from - OWN_MARGIN_MS && when[0] <= (x.e.until ?? x.e.from) + OWN_MARGIN_MS
+      );
+    })?.e;
   };
 }
 
-export const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/;
-
-export function addSensor(dir: string, s: SensorConfig): SensorConfig[] {
-  if (!NAME_RE.test(s.name))
-    throw new Error('sensor name: letters, digits, ".", "_" or "-", up to 40 characters');
-  const u = new URL(s.url);
-  if (u.protocol !== 'http:' && u.protocol !== 'https:')
-    throw new Error('sensor url must be http(s)');
-  const url = u.origin + u.pathname.replace(/\/+$/, '');
-  let pub: string | undefined;
-  if (s.public) {
-    const p = new URL(/^[a-z]+:\/\//i.test(s.public) ? s.public : `https://${s.public}`);
-    if (p.protocol !== 'http:' && p.protocol !== 'https:')
-      throw new Error('sensor public url must be http(s)');
-    pub = p.origin;
-  }
-  const list = readSensors(dir).filter((x) => x.name !== s.name);
-  list.push({
-    name: s.name,
-    url,
-    ...(s.token ? { token: s.token } : {}),
-    ...(s.region ? { region: s.region } : {}),
-    ...(pub ? { public: pub } : {}),
-  });
-  writeSensors(dir, list);
-  return list;
-}
-
-export function removeSensor(dir: string, name: string): boolean {
-  const list = readSensors(dir);
-  const next = list.filter((x) => x.name !== name);
-  if (next.length === list.length) return false;
-  writeSensors(dir, next);
-  return true;
+/** Detected addresses as entries: yours only between first and last detection. */
+export function detectedEntries(
+  rows: { ip: string; firstSeen: number; lastSeen: number }[],
+): IgnoreEntry[] {
+  const out: IgnoreEntry[] = [];
+  for (const r of rows)
+    try {
+      out.push({
+        cidr: parseCidr(r.ip).cidr,
+        note: 'this machine (detected)',
+        added: r.firstSeen,
+        from: r.firstSeen,
+        until: r.lastSeen,
+      });
+    } catch {
+      // not an address: skip
+    }
+  return out;
 }
