@@ -1532,3 +1532,82 @@ th .sort.on .arrow {
 th.num .sort {
   flex-direction: row-reverse;
 }
+
+/* --- captures on the session page -------------------------------------------------------- */
+.captures .cap {
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
+  scroll-margin: 80px;
+}
+.captures .cap.flash {
+  animation: cap-flash 1.6s ease-out;
+}
+@keyframes cap-flash {
+  from {
+    background: color-mix(in srgb, var(--accent) 22%, transparent);
+  }
+  to {
+    background: transparent;
+  }
+}
+.cap-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  margin-bottom: 6px;
+  font-size: 12px;
+}
+.cap-head .path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+}
+.cap-via {
+  color: var(--ink-capture);
+  border-color: var(--ink-capture);
+  text-transform: uppercase;
+  font: 11px var(--mono);
+}
+.cap-fields {
+  margin: 0;
+}
+.cap-fields dd.cap-v {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  text-align: left;
+  font-family: var(--mono);
+  font-size: 12px;
+}
+.cap-v summary {
+  cursor: pointer;
+  list-style: none;
+}
+.cap-v summary::-webkit-details-marker {
+  display: none;
+}
+.cap-v details[open] summary {
+  display: none;
+}
+.cap-mark {
+  all: unset;
+  cursor: pointer;
+  margin-left: 6px;
+  padding: 0 6px;
+  border: 1px solid var(--ink-capture);
+  color: var(--ink-capture);
+  font: 11px var(--mono);
+}
+.cap-mark:focus-visible {
+  outline: 2px solid var(--accent);
+}
+@media (prefers-reduced-motion: reduce) {
+  .captures .cap.flash {
+    animation: none;
+    outline: 2px solid var(--accent);
+  }
+}
+.muted.small {
+  font-size: 12px;
+}

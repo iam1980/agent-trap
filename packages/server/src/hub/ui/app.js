@@ -2053,6 +2053,89 @@
     );
   }
 
+  // --- captures (what the visitor typed or sent) on the session page ------------------------
+
+  var CAPTURE_CLIP = 240;
+
+  function captureList(x) {
+    return (Array.isArray(x.captures) ? x.captures : [])
+      .filter(function (c) {
+        return c && typeof c === 'object';
+      })
+      .slice()
+      .sort(function (a, b) {
+        return num(b.ts) - num(a.ts);
+      });
+  }
+
+  /** The capture made by this request: same path, within two seconds. */
+  function captureFor(caps, q) {
+    var path = str(q.path).split('?')[0];
+    for (var i = 0; i < caps.length; i++) {
+      var c = caps[i];
+      if (str(c.path).split('?')[0] === path && Math.abs(num(c.ts) - num(q.ts)) <= 2000) return i;
+    }
+    return -1;
+  }
+
+  function captureValue(v) {
+    var text = typeof v === 'string' ? v : JSON.stringify(v);
+    if (text == null || text === '') return h('dd', { class: 'cap-v k', text: '—' });
+    if (text.length <= CAPTURE_CLIP) return h('dd', { class: 'cap-v', text: text });
+    return h(
+      'dd',
+      { class: 'cap-v' },
+      h(
+        'details',
+        null,
+        h('summary', { text: text.slice(0, CAPTURE_CLIP) + '…' }),
+        h('span', { class: 'cap-full', text: text }),
+      ),
+    );
+  }
+
+  function capturesSection(caps) {
+    return h(
+      'section',
+      { class: 'captures' },
+      h(
+        'div',
+        { class: 'stat-head' },
+        h('h2', { text: 'Captured' }),
+        h('span', { class: 'big', text: caps.length }),
+      ),
+      caps.length
+        ? caps.map(function (c, i) {
+            var fields = c.fields && typeof c.fields === 'object' ? c.fields : {};
+            var keys = Object.keys(fields).slice(0, 30);
+            return h(
+              'div',
+              { class: 'cap', id: 'cap-' + i },
+              h(
+                'div',
+                { class: 'cap-head' },
+                h('span', { class: 'mono', text: time(c.ts).slice(11) }),
+                h('span', { class: 'pill cap-via', text: str(c.injectionKind || c.via) }),
+                h('span', { class: 'mono path', title: str(c.path), text: str(c.path) }),
+              ),
+              keys.length
+                ? h(
+                    'dl',
+                    { class: 'spec cap-fields' },
+                    keys.map(function (k) {
+                      return [h('dt', { text: k }), captureValue(fields[k])];
+                    }),
+                  )
+                : h('p', { class: 'muted', text: 'No fields.' }),
+            );
+          })
+        : h('p', { class: 'muted', text: 'Nothing typed or sent.' }),
+      caps.length >= 20
+        ? h('p', { class: 'muted small', text: 'The hub keeps the latest 20 per session.' })
+        : null,
+    );
+  }
+
   function detailView(gen, sensor, id) {
     api('api/sessions/' + encodeURIComponent(sensor) + '/' + encodeURIComponent(id))
       .then(function (d) {
@@ -2060,6 +2143,7 @@
         var s = d.session,
           x = s.extra || {};
         var reasons = (x.score && Array.isArray(x.score.reasons) && x.score.reasons) || [];
+        var caps = captureList(x);
         setMain(
           h(
             'section',
@@ -2134,10 +2218,31 @@
                       h('td', { class: 'mono path', text: str(q.path) + qs(q.query) }),
                       h('td', { class: 'num', text: str(q.status) }),
                       h('td', { class: 'mono nowrap', text: str(q.node) }),
-                      h('td', {
-                        class: 'mono',
-                        text: Array.isArray(q.markers) ? q.markers.join(' ') : '',
-                      }),
+                      (function () {
+                        var ci = captureFor(caps, q);
+                        return h(
+                          'td',
+                          { class: 'mono' },
+                          Array.isArray(q.markers) ? q.markers.map(str).join(' ') : '',
+                          ci >= 0
+                            ? h('button', {
+                                type: 'button',
+                                class: 'cap-mark',
+                                title: 'Show what this request sent',
+                                text: 'captured',
+                                onclick: function (e) {
+                                  e.stopPropagation();
+                                  var el = document.getElementById('cap-' + ci);
+                                  if (!el) return;
+                                  el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                                  el.classList.remove('flash');
+                                  void el.offsetWidth;
+                                  el.classList.add('flash');
+                                },
+                              })
+                            : null,
+                        );
+                      })(),
                     );
                   }),
                   'No requests stored.',
@@ -2174,6 +2279,7 @@
                     )
                   : null,
               ),
+              capturesSection(caps),
               h(
                 'section',
                 null,

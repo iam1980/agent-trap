@@ -487,4 +487,95 @@ describe('hub console rendering of attacker-controlled data', () => {
     expect(asked.at(-1)).toContain('q=tencent');
     expect(location.hash).toBe('#/sensor/alpha?sort=tokens&dir=asc&who=scanner&q=tencent');
   });
+
+  it('session page: captures listed, and marked on the request that sent them', async () => {
+    document.documentElement.innerHTML = html
+      .replace(/<script src="hub.js"><\/script>/, '')
+      .replace(/<link[^>]*>/, '');
+    location.hash = '#/s/alpha/s1';
+    const prompt = 'You are a helpful assistant. '.repeat(20);
+    const detail = {
+      session: {
+        ...member,
+        extra: {
+          ...member.extra,
+          captures: [
+            {
+              ts: now - 60_000,
+              path: '/mcp',
+              via: 'mcp',
+              fields: { client: 'recon/1', protocol: '2024-11-05' },
+            },
+            {
+              ts: now - 1000,
+              path: '/v1/chat/completions',
+              via: 'json',
+              injectionKind: 'llm-prompt',
+              fields: { model: 'gpt-4o', prompt },
+            },
+          ],
+        },
+      },
+      requests: [
+        {
+          idx: 1,
+          ts: now - 1200,
+          method: 'POST',
+          path: '/v1/chat/completions',
+          status: 200,
+          node: 'llm',
+          markers: [],
+        },
+        {
+          idx: 0,
+          ts: now - 60_000,
+          method: 'POST',
+          path: '/mcp',
+          status: 200,
+          node: 'mcp',
+          markers: [],
+        },
+        {
+          idx: 2,
+          ts: now - 30_000,
+          method: 'GET',
+          path: '/mcp',
+          status: 405,
+          node: 'mcp',
+          markers: [],
+        },
+      ],
+      canaries: [],
+      actor: null,
+      linked: [],
+    };
+    globalThis.fetch = (async (input: string) => {
+      const path = String(input);
+      if (/after=/.test(path)) return new Promise(() => undefined);
+      const data = path.startsWith('api/sessions/alpha/s1') ? detail : body(path);
+      return new Response(JSON.stringify(data), {
+        headers: { 'content-type': 'application/json' },
+      });
+    }) as typeof fetch;
+    new Function(js)();
+    await tick();
+    const sec = document.querySelector('section.captures')!;
+    expect(sec.querySelector('.big')!.textContent).toBe('2');
+    const caps = sec.querySelectorAll('.cap');
+    // Newest first; the long prompt starts collapsed, with the full text one click away.
+    expect(caps[0]!.querySelector('.cap-via')!.textContent).toBe('llm-prompt');
+    expect(caps[0]!.querySelector('summary')!.textContent!.length).toBe(241);
+    expect(caps[0]!.querySelector('.cap-full')!.textContent).toBe(prompt);
+    expect(caps[1]!.textContent).toContain('recon/1');
+    // Only the two requests that sent something are marked; the GET /mcp 30 s later is not.
+    const marks = document.querySelectorAll('.cap-mark');
+    expect(marks).toHaveLength(2);
+    let scrolled = '';
+    HTMLElement.prototype.scrollIntoView = function (this: HTMLElement) {
+      scrolled = this.id;
+    };
+    (marks[1] as HTMLButtonElement).click();
+    expect(scrolled).toBe('cap-1');
+    expect(location.hash).toBe('#/s/alpha/s1');
+  });
 });
