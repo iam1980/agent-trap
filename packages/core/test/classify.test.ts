@@ -156,6 +156,34 @@ describe('classification: who is this?', () => {
     expect(s.score.tool).toBe('OpenAI crawler');
   });
 
+  it('distributed crawler: follows text links, but a new address per request, minutes apart', async () => {
+    const { trap, clock } = makeTrap();
+    const ua =
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 13_2_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/13.0.3 Mobile/15E148 Safari/604.1';
+    // An agent that reads the page and walks the flow, quickly, from one address...
+    const c: Client = { ip: '203.0.113.80', ua };
+    const sub = await hit(trap, c, '/login', {
+      method: 'POST',
+      body: 'username=admin&password=x',
+      contentType: 'application/x-www-form-urlencoded',
+    });
+    clock.t += 6000;
+    let page = await hit(trap, c, grab(sub.body, /fallback flow at (\S+)<\/p>/));
+    const agent = await session(trap);
+    expect(agent.score.category).toBe('ai-agent');
+    // ...is a crawler once each step comes from a new machine, half an hour later.
+    for (let i = 0; i < 4; i++) {
+      clock.t += 30 * 60_000;
+      const next = /href="([^"]*step=[^"]*)"/.exec(page.body)?.[1]?.replace(/&amp;/g, '&');
+      if (!next) break;
+      page = await hit(trap, { ...c, ip: `198.51.100.${10 + i}` }, next);
+    }
+    const s = await session(trap);
+    expect(s.ips.length).toBeGreaterThanOrEqual(4);
+    expect(s.score.category).toBe('crawler');
+    expect(s.score.tool).toBe('Rotating IPs');
+  });
+
   it('a single anonymous request stays unclassified', async () => {
     const { trap } = makeTrap();
     await hit(trap, { ip: '203.0.113.80', ua: 'curl/8.5' }, '/.env');

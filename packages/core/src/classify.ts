@@ -325,6 +325,25 @@ export function classifySession(s: SessionRecord): Classification5 {
   if (crawler && sig.loginAttempts === 0 && !payloads.length)
     add('crawler', 10, 'Only fetches pages: no forms, no payloads');
 
+  // A distributed crawler: a pool of machines that pulls every URL out of each page it
+  // fetches (plain-text ones too) and queues them. Each fetch leaves from whichever machine
+  // is free, minutes apart. An LLM agent working a flow moves in seconds, from one place.
+  const ipCount = s.ips.length;
+  if (ipCount >= 4 && ipCount >= 0.7 * s.requestCount)
+    add(
+      'crawler',
+      30,
+      `Used ${ipCount} different addresses for ${s.requestCount} requests: a fetch pool, not one client's connection`,
+    );
+  const gapMs =
+    s.requestCount >= 4 ? (s.lastSeenAt - s.createdAt) / (s.requestCount - 1) : undefined;
+  if (gapMs !== undefined && gapMs >= 5 * 60_000)
+    add(
+      'crawler',
+      30,
+      `About ${Math.round(gapMs / 60_000)} min between requests: queued fetches, not a model working through a flow`,
+    );
+
   const evidence = Object.fromEntries(
     (Object.keys(reasons) as Evidenced[]).map((c) => [
       c,
@@ -352,7 +371,7 @@ export function classifySession(s: SessionRecord): Classification5 {
       : category === 'ai-agent'
         ? (agentTool ?? declared ?? agentClient)
         : category === 'crawler'
-          ? crawler
+          ? (crawler ?? (ipCount >= 4 ? 'Rotating IPs' : undefined))
           : undefined;
   return { category, confidence, ...(tool ? { tool } : {}), evidence, reasons };
 }
