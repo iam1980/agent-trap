@@ -144,6 +144,14 @@ textarea:focus-visible {
   padding: 22px 14px 16px;
   background: var(--side);
   border-right: 1px solid var(--line);
+  /* Pinned to the window, so the footer (stats, theme) stays in view on long pages. */
+  position: sticky;
+  top: 0;
+  align-self: flex-start;
+  box-sizing: border-box;
+  height: 100vh;
+  height: 100dvh;
+  overflow-y: auto;
 }
 .brand {
   display: flex;
@@ -252,6 +260,9 @@ main {
     flex: none;
     border-right: 0;
     border-bottom: 1px solid var(--line);
+    position: static;
+    height: auto;
+    overflow: visible;
   }
 }
 
