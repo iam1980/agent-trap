@@ -194,13 +194,20 @@ export function createHubHandler(opts: HubApiOptions) {
         requests: store.requests(s.sensor, s.id, 300).reverse(),
         canaries: store.canariesOf(s.sensor, s.id),
       }));
-    const ips = [
-      ...new Set(
-        g.members.map((m) => store.getSession(m.sensor, m.id)?.ip).filter((x): x is string => !!x),
-      ),
-    ];
+    // Attacker addresses of the actor; opening its page looks them up next.
+    const attackers = new Map<string, boolean>();
+    for (const m of g.members) {
+      const st = store.getSession(m.sensor, m.id);
+      if (!st?.ip) continue;
+      const bad = st.category === 'scanner' || st.category === 'ai-agent';
+      attackers.set(st.ip, (attackers.get(st.ip) ?? false) || bad);
+    }
     const intel = opts.intel
-      ? Object.fromEntries(ips.slice(0, 20).map((ip) => [ip, opts.intel!.lookup(ip)]))
+      ? Object.fromEntries(
+          [...attackers]
+            .slice(0, 20)
+            .map(([ip, bad]) => [ip, opts.intel!.lookup(ip, bad && attackers.size <= 8)]),
+        )
       : {};
     return { ...summary, members, intel };
   }
@@ -375,7 +382,11 @@ export function createHubHandler(opts: HubApiOptions) {
           : null,
         linked,
         links: group?.links ?? [],
-        intel: s.ip && opts.intel ? opts.intel.lookup(s.ip) : [],
+        // Someone is looking at this attacker: its address is looked up next.
+        intel:
+          s.ip && opts.intel
+            ? opts.intel.lookup(s.ip, s.category === 'scanner' || s.category === 'ai-agent')
+            : [],
       });
     }
     if (path === '/api/traffic') {

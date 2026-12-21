@@ -259,13 +259,19 @@
   }
   // --- threat intel (what other feeds know about an address) -----------------------------
 
-  var INTEL_ORDER = ['abuseipdb', 'isc', 'internetdb', 'spamhaus'];
+  var INTEL_ORDER = ['abuseipdb', 'isc', 'internetdb', 'lists'];
   var INTEL_NAME = {
     abuseipdb: 'AbuseIPDB',
     isc: 'DShield',
     internetdb: 'Shodan',
     spamhaus: 'Spamhaus DROP',
+    cins: 'CINS Army',
+    blocklistde: 'blocklist.de',
+    etcompromised: 'ET compromised',
+    lists: 'Blocklists',
   };
+  // Downloaded whole and checked in the hub; shown together on one line.
+  var INTEL_LISTS = ['spamhaus', 'cins', 'blocklistde', 'etcompromised'];
   var INTEL_LINK = {
     abuseipdb: 'https://www.abuseipdb.com/check/',
     isc: 'https://isc.sans.edu/ipinfo/',
@@ -275,6 +281,22 @@
   /** One line per source: [text, bad?] where bad marks a known-hostile answer. */
   function intelLine(r) {
     var d = r.data || {};
+    if (d.pending) return ['pending', false, 'pending'];
+    if (r.source === 'lists') {
+      var on = r.lists.filter(function (x) {
+        return (x.data || {}).listed;
+      });
+      if (!on.length) return ['on none of ' + words(r.lists.length) + ' lists', false];
+      return [
+        on
+          .map(function (x) {
+            var id = str((x.data || {}).sblid);
+            return (INTEL_NAME[x.source] || x.source) + (id ? ' (' + id + ')' : '');
+          })
+          .join(' · '),
+        true,
+      ];
+    }
     if (r.source === 'abuseipdb') {
       if (!num(d.reports)) return ['never reported', false];
       return [
@@ -322,8 +344,6 @@
           }),
       ];
     }
-    if (r.source === 'spamhaus')
-      return d.listed ? ['listed (' + str(d.sblid) + ')', true] : ['not listed', false];
     return [JSON.stringify(d).slice(0, 80), false];
   }
 
@@ -332,16 +352,25 @@
    * attacker from a clean address is what a trap catches that blocklists do not.
    */
   function reputation(ip, results, title) {
-    var list = (Array.isArray(results) ? results : []).slice().sort(function (a, b) {
-      return INTEL_ORDER.indexOf(a.source) - INTEL_ORDER.indexOf(b.source);
+    var all = Array.isArray(results) ? results : [];
+    var lists = all.filter(function (r) {
+      return INTEL_LISTS.indexOf(r.source) >= 0;
     });
+    var list = all
+      .filter(function (r) {
+        return INTEL_LISTS.indexOf(r.source) < 0;
+      })
+      .concat(lists.length ? [{ source: 'lists', lists: lists, data: {} }] : [])
+      .sort(function (a, b) {
+        return INTEL_ORDER.indexOf(a.source) - INTEL_ORDER.indexOf(b.source);
+      });
     var lines = list.map(function (r) {
       return { r: r, l: intelLine(r) };
     });
     var clean =
       lines.length >= 2 &&
       lines.every(function (x) {
-        return !x.l[1] && !(x.r.source === 'abuseipdb' && num((x.r.data || {}).reports));
+        return !x.l[1] && !x.l[2] && !(x.r.source === 'abuseipdb' && num((x.r.data || {}).reports));
       });
     return h(
       'section',
@@ -378,7 +407,24 @@
                       })
                     : INTEL_NAME[x.r.source] || x.r.source,
                 ),
-                h('dd', { class: x.l[1] ? 'bad' : null, text: x.l[0] }),
+                h('dd', {
+                  class: x.l[1] ? 'bad' : x.l[2] ? 'muted' : null,
+                  title:
+                    x.r.source === 'lists'
+                      ? x.r.lists
+                          .map(function (y) {
+                            return (
+                              (INTEL_NAME[y.source] || y.source) +
+                              ': ' +
+                              ((y.data || {}).listed ? 'listed' : 'not listed')
+                            );
+                          })
+                          .join('\n')
+                      : x.l[2]
+                        ? 'Looked up shortly: opening this page moved it to the front.'
+                        : null,
+                  text: x.l[0],
+                }),
               ];
             }),
           )
@@ -3551,8 +3597,8 @@
             h('td', {
               class: 'num',
               text:
-                x.source === 'spamhaus'
-                  ? plural(num(x.listed), 'network', 'networks')
+                x.listed !== undefined
+                  ? plural(num(x.listed), 'entry', 'entries')
                   : num(x.usedToday) + (x.limit ? ' / ' + num(x.limit) : ''),
             }),
           );

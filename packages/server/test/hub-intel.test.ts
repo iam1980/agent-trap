@@ -7,6 +7,7 @@ import {
   parseDrop,
   parseInternetDb,
   parseIsc,
+  parsePlainList,
   publishablePath,
   reportFor,
 } from '../src/hub/intel.js';
@@ -59,6 +60,9 @@ function fakeNet() {
     if (url.includes('spamhaus.org/drop/drop_v4'))
       return new Response('{"cidr":"203.0.113.0/24","sblid":"SBL1"}\n{"type":"metadata"}\n');
     if (url.includes('spamhaus.org/drop/drop_v6')) return new Response('');
+    if (url.includes('cinsscore.com')) return new Response('198.51.100.9\n# comment\nnot-an-ip\n');
+    if (url.includes('blocklist.de') || url.includes('emergingthreats'))
+      return new Response('192.0.2.200\n');
     if (url.startsWith('https://internetdb.shodan.io/198.51.100.9'))
       return json({ detail: 'No information available' }, 404);
     if (url.startsWith('https://internetdb.shodan.io/'))
@@ -136,6 +140,13 @@ describe('threat intel', () => {
     expect(m('1.10.20.1')).toBe('SBL256894');
     expect(m('1.10.32.1')).toBeUndefined();
     expect(m('2001:678:254::9')).toBe('SBL6');
+    const plain = dropMatcher(
+      parsePlainList('# CINS\n1.2.3.4\n5.6.7.0/24 ; net\nbogus\n2001:db8::1\n'),
+    );
+    expect(plain('1.2.3.4')).toBe('1.2.3.4');
+    expect(plain('5.6.7.99')).toBe('5.6.7.0/24');
+    expect(plain('2001:DB8::1')).toBe('2001:db8::1');
+    expect(plain('1.2.3.5')).toBeUndefined();
   });
 
   it('never sends private addresses anywhere', () => {
@@ -187,7 +198,9 @@ describe('threat intel', () => {
       tickMs: 60_000,
     });
     await w.tick();
-    const looked = net.calls.map((c) => c.url).filter((u) => !u.includes('spamhaus'));
+    const looked = net.calls
+      .map((c) => c.url)
+      .filter((u) => !/spamhaus|cinsscore|blocklist\.de|emergingthreats/.test(u));
     expect(looked.sort()).toEqual([
       'https://internetdb.shodan.io/198.51.100.9',
       'https://internetdb.shodan.io/203.0.113.7',
@@ -196,7 +209,18 @@ describe('threat intel', () => {
     ]);
     expect(net.calls.every((c) => !JSON.stringify(c).includes('5.203.232.57'))).toBe(true);
     const agent = w.lookup('203.0.113.7');
-    expect(agent.map((r) => r.source).sort()).toEqual(['internetdb', 'isc', 'spamhaus']);
+    expect(agent.map((r) => r.source).sort()).toEqual([
+      'blocklistde',
+      'cins',
+      'etcompromised',
+      'internetdb',
+      'isc',
+      'spamhaus',
+    ]);
+    expect(agent.find((r) => r.source === 'cins')?.data).toEqual({ listed: false });
+    expect(w.lookup('198.51.100.9').find((r) => r.source === 'cins')?.data).toEqual({
+      listed: true,
+    });
     expect(agent.find((r) => r.source === 'spamhaus')?.data).toEqual({
       listed: true,
       sblid: 'SBL1',
@@ -252,6 +276,38 @@ describe('threat intel', () => {
     await reporting.tick();
     expect(net.calls.filter((c) => c.url.endsWith('/v2/report'))).toEqual([]);
     expect(reporting.status().reporting).toMatchObject({ on: true, today: 2 });
+  });
+
+  it('marks lookups not done yet as pending, and looks up an opened attacker first', async () => {
+    const store = new HubStore(':memory:');
+    seed(store);
+    const net = fakeNet();
+    // One lookup per source per round: only the first candidate is done.
+    const w = new IntelWorker(store, () => () => undefined, {
+      fetch: net.fetch,
+      now: () => NOW,
+      tickMs: 1_000,
+    });
+    const before = w.lookup('198.51.100.9');
+    expect(before.filter((r) => r.data.pending).map((r) => r.source)).toEqual([
+      'internetdb',
+      'isc',
+    ]);
+    // Not wanted (e.g. a human's page): asks nothing.
+    expect(net.calls).toEqual([]);
+    w.lookup('198.51.100.9', true);
+    await new Promise((r) => setTimeout(r, 20));
+    const asked = net.calls.map((c) => c.url).filter((u) => /shodan|isc\.sans/.test(u));
+    expect(asked).toEqual([
+      'https://internetdb.shodan.io/198.51.100.9',
+      'https://isc.sans.edu/api/ip/198.51.100.9?json',
+    ]);
+    expect(w.lookup('198.51.100.9').some((r) => r.data.pending)).toBe(false);
+    // Private addresses are never queued.
+    net.calls.length = 0;
+    w.lookup('10.0.0.5', true);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(net.calls.some((c) => c.url.includes('10.0.0.5'))).toBe(false);
   });
 
   it('pauses a source that asks it to slow down', async () => {

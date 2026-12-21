@@ -11,7 +11,11 @@ import { BlockList, isIP } from 'node:net';
 import type { OwnMatcher } from './sensors.js';
 import type { HubStore } from './store.js';
 
-export type IntelSource = 'internetdb' | 'isc' | 'abuseipdb' | 'spamhaus';
+/** Looked up per address (the address is sent to the service). */
+export type LookupSource = 'internetdb' | 'isc' | 'abuseipdb';
+/** Downloaded whole once a day and checked here: no address leaves the hub. */
+export type ListSource = 'spamhaus' | 'cins' | 'blocklistde' | 'etcompromised';
+export type IntelSource = LookupSource | ListSource;
 
 export interface IntelOptions {
   /** AbuseIPDB API key: enables AbuseIPDB lookups (and reports, with `report`). */
@@ -33,7 +37,7 @@ export const INTEL_TTL_MS = 7 * DAY;
 /** Only addresses active this recently are looked up. */
 const RECENT_MS = 7 * DAY;
 /** Per source: minimum gap between calls, and a daily budget (free tiers). */
-const PACE: Record<Exclude<IntelSource, 'spamhaus'>, { gapMs: number; perDay: number }> = {
+const PACE: Record<LookupSource, { gapMs: number; perDay: number }> = {
   internetdb: { gapMs: 1_000, perDay: 5_000 },
   // ISC asks API users to go slowly; a rate-limited client gets locked out for a while.
   isc: { gapMs: 10_000, perDay: 2_000 },
@@ -41,10 +45,36 @@ const PACE: Record<Exclude<IntelSource, 'spamhaus'>, { gapMs: number; perDay: nu
   abuseipdb: { gapMs: 3_000, perDay: 800 },
 };
 const REPORT_PER_DAY = 800;
-const SPAMHAUS_LISTS = [
-  'https://www.spamhaus.org/drop/drop_v4.json',
-  'https://www.spamhaus.org/drop/drop_v6.json',
-];
+/** Free blocklists, no key or sign-up. Each is fetched at most once a day. */
+const LISTS: Record<ListSource, { urls: string[]; parse: (t: string) => ListEntry[] }> = {
+  // Networks run by spammers and cybercriminals (hijacked or rented for abuse).
+  spamhaus: {
+    urls: [
+      'https://www.spamhaus.org/drop/drop_v4.json',
+      'https://www.spamhaus.org/drop/drop_v6.json',
+    ],
+    parse: (t) => parseDrop(t),
+  },
+  // CINS Army: addresses its sensors saw attacking, not on other lists yet (15,000).
+  cins: { urls: ['https://cinsscore.com/list/ci-badguys.txt'], parse: (t) => parsePlainList(t) },
+  // blocklist.de: addresses reported by fail2ban users for attacks in the last 48 hours.
+  blocklistde: {
+    urls: ['https://lists.blocklist.de/lists/all.txt'],
+    parse: (t) => parsePlainList(t),
+  },
+  // Proofpoint Emerging Threats: known compromised hosts.
+  etcompromised: {
+    urls: ['https://rules.emergingthreats.net/blockrules/compromised-ips.txt'],
+    parse: (t) => parsePlainList(t),
+  },
+};
+export const LIST_SOURCES = Object.keys(LISTS) as ListSource[];
+
+/** One blocklist entry: an address or network, and the list's own id for it, if any. */
+export interface ListEntry {
+  cidr: string;
+  sblid: string;
+}
 
 /** Normalised result per source, as shown in the console. */
 export interface IntelResult {
@@ -109,6 +139,19 @@ export function parseAbuseIpdb(body: unknown): Record<string, unknown> {
   };
 }
 
+/** One address or network per line; comments (#, ;) and junk skipped. */
+export function parsePlainList(text: string): ListEntry[] {
+  const out: ListEntry[] = [];
+  for (const raw of text.split('\n')) {
+    const line = raw.replace(/[#;].*$/, '').trim();
+    if (!line) continue;
+    const [net = '', pre] = line.split('/');
+    if (!isIP(net) || (pre !== undefined && !/^\d{1,3}$/.test(pre))) continue;
+    out.push({ cidr: line, sblid: '' });
+  }
+  return out;
+}
+
 /** Spamhaus DROP JSON lines: {"cidr": "1.10.16.0/20", "sblid": "SBL256894", ...}. */
 export function parseDrop(text: string): { cidr: string; sblid: string }[] {
   const out: { cidr: string; sblid: string }[] = [];
@@ -125,22 +168,33 @@ export function parseDrop(text: string): { cidr: string; sblid: string }[] {
   return out;
 }
 
-export function dropMatcher(
-  list: { cidr: string; sblid: string }[],
-): (ip: string) => string | undefined {
-  const entries = list.map((e) => {
+export function dropMatcher(list: ListEntry[]): (ip: string) => string | undefined {
+  // Single addresses in a map (most lists are those), networks in one block list each.
+  const exact = new Map<string, string>();
+  const nets: { b: BlockList; v: number; id: string }[] = [];
+  for (const e of list) {
     const [net = '', pre = ''] = e.cidr.split('/');
     const v = isIP(net);
+    if (!v) continue;
+    const full = v === 4 ? 32 : 128;
+    if (pre === '' || Number(pre) === full) {
+      exact.set(norm(net), e.sblid || net);
+      continue;
+    }
     const b = new BlockList();
-    if (v) b.addSubnet(net, Number(pre), v === 4 ? 'ipv4' : 'ipv6');
-    return { b, v, sblid: e.sblid || e.cidr };
-  });
+    b.addSubnet(net, Number(pre), v === 4 ? 'ipv4' : 'ipv6');
+    nets.push({ b, v, id: e.sblid || e.cidr });
+  }
   return (ip) => {
     const v = isIP(ip);
     if (!v) return undefined;
-    return entries.find((e) => e.v === v && e.b.check(ip, v === 4 ? 'ipv4' : 'ipv6'))?.sblid;
+    const hit = exact.get(norm(ip));
+    if (hit) return hit;
+    return nets.find((e) => e.v === v && e.b.check(ip, v === 4 ? 'ipv4' : 'ipv6'))?.id;
   };
 }
+
+const norm = (ip: string) => ip.toLowerCase();
 
 // --- reporting ------------------------------------------------------------------------------
 
@@ -196,7 +250,9 @@ export class IntelWorker {
   private running = false;
   private lastCall: Partial<Record<IntelSource, number>> = {};
   private pausedUntil: Partial<Record<IntelSource | 'report', number>> = {};
-  private drop: ((ip: string) => string | undefined) | undefined;
+  private readonly matchers = new Map<ListSource, (ip: string) => string | undefined>();
+  /** Addresses someone opened in the console: looked up before the rest. */
+  private readonly wanted = new Set<string>();
   private readonly fetchFn: (url: string, init: RequestInit) => Promise<Response>;
   private readonly now: () => number;
   private readonly ua: string;
@@ -221,7 +277,12 @@ export class IntelWorker {
       sources: [
         { source: 'internetdb', on: true, key: false, usedToday: used.internetdb ?? 0 },
         { source: 'isc', on: true, key: false, usedToday: used.isc ?? 0 },
-        { source: 'spamhaus', on: true, key: false, listed: this.store.intelListSize('spamhaus') },
+        ...LIST_SOURCES.map((source) => ({
+          source,
+          on: true,
+          key: false,
+          listed: this.store.intelListSize(source),
+        })),
         {
           source: 'abuseipdb',
           on: !!this.opts.abuseipdbKey,
@@ -239,17 +300,38 @@ export class IntelWorker {
     };
   }
 
-  /** Cached answers for an address, plus the Spamhaus DROP check (local). */
-  lookup(ip: string): IntelResult[] {
+  private lookupSources(): LookupSource[] {
+    return this.opts.abuseipdbKey ? ['internetdb', 'isc', 'abuseipdb'] : ['internetdb', 'isc'];
+  }
+
+  /**
+   * What is known about an address: cached lookups, each blocklist (checked here), and
+   * `pending` for lookups not done yet. `want`: someone is looking at this attacker now, so
+   * look it up next (only pass it for scanners and AI agents).
+   */
+  lookup(ip: string, want = false): IntelResult[] {
     const out = this.store.intelFor(ip);
-    const sbl = this.dropOf(ip);
-    if (this.drop || this.store.intelListSize('spamhaus'))
+    for (const source of LIST_SOURCES) {
+      const m = this.listMatcher(source);
+      if (!m) continue;
+      const id = m(ip);
       out.push({
-        source: 'spamhaus',
-        fetchedAt: this.store.intelListAt('spamhaus') ?? 0,
+        source,
+        fetchedAt: this.store.intelListAt(source) ?? 0,
         ok: true,
-        data: sbl ? { listed: true, sblid: sbl } : { listed: false },
+        data: id ? { listed: true, ...(id !== ip ? { sblid: id } : {}) } : { listed: false },
       });
+    }
+    const have = new Set(out.map((r) => r.source));
+    const missing = this.lookupSources().filter((x) => !have.has(x));
+    for (const source of missing)
+      out.push({ source, fetchedAt: 0, ok: false, data: { pending: true } });
+    if (want && missing.length && isIP(ip) && !isPrivateIp(ip) && !this.own()(ip)) {
+      this.wanted.delete(ip);
+      this.wanted.add(ip);
+      while (this.wanted.size > 50) this.wanted.delete(this.wanted.values().next().value!);
+      void this.tick();
+    }
     return out;
   }
 
@@ -265,12 +347,12 @@ export class IntelWorker {
     this.timer = undefined;
   }
 
-  /** One round: refresh the DROP lists if stale, look a few addresses up, report a few. */
+  /** One round: refresh the blocklists if stale, look a few addresses up, report a few. */
   async tick(): Promise<void> {
     if (this.running) return;
     this.running = true;
     try {
-      await this.refreshDrop();
+      await this.refreshLists();
       await this.lookups();
       if (this.opts.report && this.opts.abuseipdbKey) await this.reports();
     } catch (e) {
@@ -280,13 +362,15 @@ export class IntelWorker {
     }
   }
 
-  private dropOf(ip: string): string | undefined {
-    if (!this.drop) {
-      const list = this.store.intelList('spamhaus');
+  private listMatcher(source: ListSource): ((ip: string) => string | undefined) | undefined {
+    let m = this.matchers.get(source);
+    if (!m) {
+      const list = this.store.intelList(source);
       if (!list) return undefined;
-      this.drop = dropMatcher(list as { cidr: string; sblid: string }[]);
+      m = dropMatcher(list as ListEntry[]);
+      this.matchers.set(source, m);
     }
-    return this.drop(ip);
+    return m;
   }
 
   private async get(url: string, headers: Record<string, string> = {}) {
@@ -296,31 +380,43 @@ export class IntelWorker {
     });
   }
 
-  private async refreshDrop() {
-    const at = this.store.intelListAt('spamhaus');
-    if (at && this.now() - at < DAY) return;
-    if ((this.pausedUntil.spamhaus ?? 0) > this.now()) return;
-    const all: { cidr: string; sblid: string }[] = [];
-    for (const url of SPAMHAUS_LISTS) {
-      const r = await this.get(url).catch(() => undefined);
-      if (!r?.ok) {
-        this.pausedUntil.spamhaus = this.now() + 3_600_000;
-        return;
+  private async refreshLists() {
+    for (const source of LIST_SOURCES) {
+      const at = this.store.intelListAt(source);
+      if (at && this.now() - at < DAY) continue;
+      if ((this.pausedUntil[source] ?? 0) > this.now()) continue;
+      const all: ListEntry[] = [];
+      let failed = false;
+      for (const url of LISTS[source].urls) {
+        const r = await this.get(url, { accept: '*/*' }).catch(() => undefined);
+        if (!r?.ok) {
+          failed = true;
+          break;
+        }
+        all.push(...LISTS[source].parse(await r.text()));
       }
-      all.push(...parseDrop(await r.text()));
+      if (failed || !all.length) {
+        this.pausedUntil[source] = this.now() + 3_600_000;
+        continue;
+      }
+      this.store.putIntelList(source, all, this.now());
+      this.matchers.set(source, dropMatcher(all));
     }
-    if (!all.length) return;
-    this.store.putIntelList('spamhaus', all, this.now());
-    this.drop = dropMatcher(all);
   }
 
-  /** Attackers worth looking up: recent scanners and AI agents that are not yours. */
+  /**
+   * Attackers worth looking up: those someone is looking at first, then recent scanners and
+   * AI agents, never yours and never private.
+   */
   private candidates(): string[] {
     const own = this.own();
-    return this.store
+    const recent = this.store
       .intelCandidates(this.now() - RECENT_MS, 300)
-      .filter((c) => isIP(c.ip) && !isPrivateIp(c.ip) && !own(c.ip, [c.first, c.last]))
+      .filter((c) => !own(c.ip, [c.first, c.last]))
       .map((c) => c.ip);
+    return [...new Set([...[...this.wanted].reverse(), ...recent])].filter(
+      (ip) => isIP(ip) && !isPrivateIp(ip),
+    );
   }
 
   private async lookups() {
@@ -329,8 +425,7 @@ export class IntelWorker {
     const t = this.now();
     const day = new Date(t).toISOString().slice(0, 10);
     const used = this.store.intelUsage(day);
-    const sources: Exclude<IntelSource, 'spamhaus'>[] = ['internetdb', 'isc'];
-    if (this.opts.abuseipdbKey) sources.push('abuseipdb');
+    const sources = this.lookupSources();
     for (const source of sources) {
       if ((this.pausedUntil[source] ?? 0) > t) continue;
       const pace = PACE[source];
@@ -338,7 +433,7 @@ export class IntelWorker {
       let budget = Math.max(
         0,
         Math.min(
-          Math.floor((this.opts.tickMs ?? 15_000) / pace.gapMs),
+          Math.max(1, Math.floor((this.opts.tickMs ?? 15_000) / pace.gapMs)),
           pace.perDay - (used[source] ?? 0),
         ),
       );
@@ -362,11 +457,18 @@ export class IntelWorker {
           this.store.putIntel(ip, source, this.now(), false, {});
         }
       }
-    }
+    } // Done with an address someone opened once every source has answered (or failed).
+    for (const ip of [...this.wanted])
+      if (
+        sources.every(
+          (x) => !this.store.intelStale([ip], x, t - INTEL_TTL_MS, t - 6 * 3_600_000).length,
+        )
+      )
+        this.wanted.delete(ip);
   }
 
   private async fetchOne(
-    source: Exclude<IntelSource, 'spamhaus'>,
+    source: LookupSource,
     ip: string,
   ): Promise<Record<string, unknown> | undefined> {
     const enc = encodeURIComponent(ip);

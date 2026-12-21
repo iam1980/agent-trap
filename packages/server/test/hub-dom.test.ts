@@ -558,6 +558,9 @@ describe('hub console rendering of attacker-controlled data', () => {
       linked: [],
       intel: [
         { source: 'spamhaus', fetchedAt: now, ok: true, data: { listed: false } },
+        { source: 'cins', fetchedAt: now, ok: true, data: { listed: true } },
+        { source: 'blocklistde', fetchedAt: now, ok: true, data: { listed: true } },
+        { source: 'internetdb', fetchedAt: 0, ok: false, data: { pending: true } },
         {
           source: 'abuseipdb',
           fetchedAt: now,
@@ -605,13 +608,21 @@ describe('hub console rendering of attacker-controlled data', () => {
     expect([...rep.querySelectorAll('dt')].map((x) => x.textContent)).toEqual([
       'AbuseIPDB',
       'DShield',
-      'Spamhaus DROP',
+      'Shodan',
+      'Blocklists',
     ]);
     const dds = rep.querySelectorAll('dd');
     expect(dds[0]!.className).toBe('bad');
     expect(dds[0]!.textContent).toContain('100% abuse · 1,597 reports by 300 users');
     expect(dds[1]!.textContent).toBe('seen by 8 other web honeypots (2026-11-23 → 2026-12-19)');
-    expect(dds[2]!.className).not.toBe('bad');
+    expect(dds[2]!.textContent).toBe('pending');
+    expect(dds[2]!.className).toBe('muted');
+    // The blocklists on one line: only those that list the address, all of them on hover.
+    expect(dds[3]!.textContent).toBe('CINS Army · blocklist.de');
+    expect(dds[3]!.className).toBe('bad');
+    expect(dds[3]!.title).toBe(
+      'Spamhaus DROP: not listed\nCINS Army: listed\nblocklist.de: listed',
+    );
     expect(rep.querySelector('.intel-clean')).toBeNull();
     expect(rep.querySelector('img, script')).toBeNull();
   });
