@@ -2200,7 +2200,16 @@
               factCell('CATEGORY', CAT[catClass(s.category)]),
               factCell('AI SCORE', num(s.score)),
               factCell('REQUESTS', num(s.requestCount)),
-              factCell('TOKENS', compact(s.tokens)),
+              factCell(
+                'TOKENS',
+                compact(s.tokens),
+                s.tokensRead != null
+                  ? '≈ ' +
+                      compact(s.tokensRead) +
+                      ' likely read · ' +
+                      plural(num(s.turns), 'turn', 'turns')
+                  : null,
+              ),
               factCell(
                 'FIRST SEEN',
                 shortDay(time(s.createdAt)),
@@ -2293,6 +2302,18 @@
                   catBadge(s.category, s.confidence, s.tool),
                   badge(s.label, s.score),
                 ),
+                d.actor &&
+                  d.actorLead &&
+                  d.actorLead.lead === 'ai-agent' &&
+                  s.category !== 'ai-agent'
+                  ? h(
+                      'p',
+                      { class: 'actor-note' },
+                      'Part of ',
+                      h('a', { href: actorHref(d.actor), text: 'actor ' + str(d.actor) }),
+                      ', an AI agent: this session is likely a tool it ran.',
+                    )
+                  : null,
                 reasons.length
                   ? h(
                       'ul',
@@ -2380,6 +2401,7 @@
             table(
               [
                 ['Actor'],
+                ['Who'],
                 ['Last seen'],
                 ['Sensors'],
                 ['Sessions', 'num'],
@@ -2389,6 +2411,17 @@
               list.map(function (a) {
                 return linkRow(actorHref(a.id), [
                   h('td', { class: 'mono nowrap', text: str(a.id) }),
+                  h(
+                    'td',
+                    null,
+                    catBadge(
+                      a.lead,
+                      null,
+                      Array.isArray(a.using) && a.using.length
+                        ? '+ ' + a.using.map(str).join(', ')
+                        : null,
+                    ),
+                  ),
                   h('td', { class: 'nowrap', title: time(a.lastSeen), text: ago(a.lastSeen) }),
                   h(
                     'td',
@@ -2494,7 +2527,8 @@
           members.slice().sort(function (x, y) {
             return num(y.score) - num(x.score);
           })[0] || {};
-        var cat = catClass(best.category);
+        var cat = catClass(a.lead || best.category);
+        var using = (Array.isArray(a.using) ? a.using : []).map(str).filter(Boolean);
         var reqs = [];
         members.forEach(function (m) {
           (m.requests || []).forEach(function (q) {
@@ -2787,6 +2821,7 @@
                 class: 'band-title',
                 text:
                   CAT[cat] +
+                  (using.length ? ' with scanners' : '') +
                   (nSensors > 1 ? ' across ' + words(nSensors) + ' traps' : ' on one trap'),
               }),
               h('div', { class: 'band-actions' }, exportBtn, copyBtn),
@@ -2796,6 +2831,14 @@
               { class: 'band-col' },
               h('span', { class: 'k', text: 'CLASSIFICATION' }),
               h('span', { class: 'col-big', text: SHORT[cat].toUpperCase() }),
+              using.length
+                ? h(
+                    'span',
+                    { class: 'row' },
+                    h('span', { class: 'k', text: 'RAN' }),
+                    h('span', { title: 'Scanners among its sessions', text: using.join(', ') }),
+                  )
+                : null,
               h(
                 'span',
                 { class: 'row' },
@@ -2918,6 +2961,31 @@
                     ' over ' +
                     plural(num(a.requests), 'request', 'requests'),
                 }),
+                (function () {
+                  // Scanner sessions' output is not read by a model; the agent's own are.
+                  var read = 0,
+                    turns = 0,
+                    known = false;
+                  members.forEach(function (m) {
+                    if (m.tokensRead == null) return;
+                    known = true;
+                    if (catClass(m.category) === 'scanner') return;
+                    read += num(m.tokensRead);
+                    turns += num(m.turns);
+                  });
+                  return known
+                    ? h('div', {
+                        class: 'muted read-est',
+                        title:
+                          'Estimate: per pause before a request (a model turn), the responses up to ~4k tokens, which is about what an agent harness passes on from one tool call. Scanner sessions are left out.',
+                        text:
+                          '≈ ' +
+                          compact(read) +
+                          ' likely read by a model, in ≈ ' +
+                          plural(turns, 'turn', 'turns'),
+                      })
+                    : null;
+                })(),
               ),
               told
                 ? h(

@@ -603,6 +603,8 @@ describe('hub console rendering of attacker-controlled data', () => {
       createdAt: t,
       lastSeenAt: t + 600_000,
       requestCount: 900,
+      tokensRead: 1200,
+      turns: 4,
       requests: reqs(60, t + 500_000),
       canaries: [],
     };
@@ -614,6 +616,8 @@ describe('hub console rendering of attacker-controlled data', () => {
       createdAt: t + 60_000,
       lastSeenAt: t + 700_000,
       requestCount: 10,
+      tokensRead: 800,
+      turns: 3,
       requests: reqs(10, t + 60_000),
       canaries: [],
     };
@@ -642,6 +646,8 @@ describe('hub console rendering of attacker-controlled data', () => {
       lastSeen: t + 700_000,
       members: [m1, m2],
       links,
+      lead: 'ai-agent',
+      using: ['ffuf'],
     };
     globalThis.fetch = (async (input: string) => {
       const path = String(input);
@@ -653,6 +659,13 @@ describe('hub console rendering of attacker-controlled data', () => {
     }) as typeof fetch;
     new Function(js)();
     await tick();
+    expect(document.querySelector('.band-title')!.textContent).toBe(
+      'AI agent with scanners on one trap',
+    );
+    expect(document.querySelector('.band-col')!.textContent).toContain('RANffuf');
+    expect(document.querySelector('.read-est')!.textContent).toBe(
+      '≈ 2.0k likely read by a model, in ≈ 7 turns',
+    );
     // 1. Every session is listed and opens its page; so do the timeline bars.
     const hrefs = (sel: string) =>
       Array.from(document.querySelectorAll(sel)).map((x) => x.getAttribute('href'));

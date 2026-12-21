@@ -1738,3 +1738,12 @@ th.num .sort {
 .cat {
   white-space: nowrap;
 }
+
+.actor-note {
+  margin: 8px 0 0;
+  font-size: 14px;
+  color: var(--muted);
+}
+.read-est {
+  margin-top: 6px;
+}

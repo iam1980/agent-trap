@@ -49,3 +49,26 @@ export function actorOf(links: Link[], ref: SessionRef): string | undefined {
   const g = actorGroups(links).find((x) => x.members.some((m) => refKey(m) === refKey(ref)));
   return g ? actorId(g.members) : undefined;
 }
+
+/**
+ * What an actor is: an AI agent if any of its sessions is one (the others are tools it ran,
+ * such as ffuf); otherwise the category of its strongest session. `using` names the
+ * scanners among its sessions.
+ */
+export function actorLead(members: { category: string; summary: Record<string, unknown> }[]): {
+  lead: string;
+  using: string[];
+} {
+  const score = (m: { summary: Record<string, unknown> }) => Number(m.summary.score ?? 0);
+  const lead = members.some((m) => m.category === 'ai-agent')
+    ? 'ai-agent'
+    : ([...members].sort((a, b) => score(b) - score(a))[0]?.category ?? 'unclassified');
+  const using = [
+    ...new Set(
+      members
+        .filter((m) => m.category === 'scanner' && lead !== 'scanner')
+        .map((m) => (typeof m.summary.tool === 'string' && m.summary.tool) || 'scanner'),
+    ),
+  ].slice(0, 6);
+  return { lead, using };
+}

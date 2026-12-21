@@ -4,7 +4,7 @@
  */
 import { DASHBOARD_HEADERS, authorized } from '@agent-trap/core';
 import { HUB_ASSETS } from './ui/assets.generated.js';
-import { actorGroups, actorId, refKey } from './actors.js';
+import { actorGroups, actorId, actorLead, refKey } from './actors.js';
 import { AlertMonitor, compareVersions, newestVersion, SILENT_MS } from './alerts.js';
 import type { SensorConfig } from './sensors.js';
 import { SESSION_SORT, type HubStore, type StoredSession } from './store.js';
@@ -155,6 +155,7 @@ export function createHubHandler(opts: HubApiOptions) {
           lastSeen: Math.max(...members.map((m) => m.lastSeen)),
           tokens: members.reduce((a, m) => a + m.tokens, 0),
           requests: members.reduce((a, m) => a + Number(m.summary.requestCount ?? 0), 0),
+          ...actorLead(members),
           members: members.map(sessionOut),
           links: g.links,
         };
@@ -330,6 +331,13 @@ export function createHubHandler(opts: HubApiOptions) {
         requests: store.requests(s.sensor, s.id),
         canaries: store.canariesOf(s.sensor, s.id),
         actor: group ? actorId(group.members) : null,
+        actorLead: group
+          ? actorLead(
+              group.members
+                .map((x) => store.getSession(x.sensor, x.id))
+                .filter((x): x is StoredSession => !!x),
+            )
+          : null,
         linked,
         links: group?.links ?? [],
       });

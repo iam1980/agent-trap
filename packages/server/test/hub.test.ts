@@ -7,6 +7,7 @@ import { startServer, type RunningServer } from '../src/server.js';
 import { addSensor, readSensors, removeSensor } from '../src/hub/sensors.js';
 import { startHub, type RunningHub } from '../src/hub/server.js';
 import { HubStore } from '../src/hub/store.js';
+import { actorLead } from '../src/hub/actors.js';
 
 const SECRET = 'fleet-shared-secret-0123456789abcdef';
 const HUB_TOKEN = 'hub-read-token-0123456789';
@@ -462,5 +463,23 @@ describe('hub probe labels', () => {
     for (const sort of ['constructor', '__proto__', 'toString', 'last_seen; DROP TABLE sessions'])
       expect(ids({ sort })).toEqual(['s1', 's3', 's2']);
     store.close();
+  });
+
+  it('names an actor by its agent, with the scanners it ran', () => {
+    const m = (category: string, score: number, tool?: string) => ({
+      category,
+      summary: { score, ...(tool ? { tool } : {}) },
+    });
+    // Strix: an agent session (low score) plus ffuf and an unnamed scanner session.
+    expect(actorLead([m('scanner', 90, 'ffuf'), m('ai-agent', 60), m('scanner', 90)])).toEqual({
+      lead: 'ai-agent',
+      using: ['ffuf', 'scanner'],
+    });
+    // No agent among them: the strongest session decides, and scanners are not "tools".
+    expect(actorLead([m('scanner', 90, 'Nuclei'), m('human', 30)])).toEqual({
+      lead: 'scanner',
+      using: [],
+    });
+    expect(actorLead([])).toEqual({ lead: 'unclassified', using: [] });
   });
 });
