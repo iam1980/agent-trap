@@ -1105,7 +1105,7 @@
   font-family: var(--display);
   font-size: 34px;
   letter-spacing: -0.02em;
-  color: var(--stale);
+  color: var(--text);
   font-weight: 600;
 }
 .striped {
@@ -1142,36 +1142,158 @@
 }
 .tl-bar {
   position: absolute;
-  top: 26px;
-  height: 10px;
+  top: 24px;
+  height: 8px;
+  min-width: 3px;
   background: var(--text);
+  cursor: pointer;
 }
+.tl-bar.lane0 {
+  top: 12px;
+}
+.tl-bar.lane1 {
+  top: 22px;
+  opacity: 0.7;
+}
+.tl-bar.lane2 {
+  top: 32px;
+  opacity: 0.5;
+}
+.tl-bar:hover,
+.tl-bar:focus-visible {
+  background: var(--accent);
+  opacity: 1;
+  outline: none;
+}
+/* A 2px line with a 14px hover target around it. */
 .tl-mark {
   position: absolute;
-  top: 8px;
+  top: 4px;
+  width: 14px;
+  height: 40px;
+  margin-left: -7px;
+  cursor: default;
+  outline: none;
+}
+.tl-mark::before {
+  content: '';
+  position: absolute;
+  left: 6px;
+  top: 0;
+  bottom: 0;
   width: 2px;
-  height: 34px;
+  background: var(--ink-canary);
 }
-.tl-mark.issued {
-  background: #b8860b;
-}
-.tl-mark.reused {
+.tl-mark.reused::before {
   background: var(--bad);
 }
-.tl-tag {
+.tl-mark.both::before {
+  background: linear-gradient(var(--ink-canary) 50%, var(--bad) 50%);
+}
+.tl-mark:hover::before,
+.tl-mark:focus-visible::before {
+  left: 5px;
+  width: 4px;
+}
+.tl-count {
   position: absolute;
-  top: 4px;
+  left: 12px;
+  top: -2px;
+  font: 10px var(--mono);
+  color: var(--muted);
   white-space: nowrap;
 }
-.tl-tag.issued {
-  color: var(--ink-canary);
+.tl-tip {
+  display: none;
+  position: absolute;
+  z-index: 20;
+  top: calc(100% + 6px);
+  left: 0;
+  min-width: 180px;
+  max-width: 420px;
+  padding: 8px 10px;
+  background: var(--text);
+  color: var(--bg);
+  font: 12px/1.5 var(--mono);
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 6px 20px rgb(0 0 0 / 25%);
 }
-.tl-tag.reused {
-  color: var(--bad);
+.tl-tip.flip {
+  left: auto;
+  right: 0;
+}
+.tl-tip-line {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tl-bar:hover .tl-tip,
+.tl-bar:focus-visible .tl-tip,
+.tl-mark:hover .tl-tip,
+.tl-mark:focus-visible .tl-tip {
+  display: block;
+}
+.tl-axis {
+  display: flex;
+  justify-content: space-between;
+  padding-top: 6px;
+  color: var(--muted);
+  font: 11px var(--mono);
+}
+.tl-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 18px;
+  margin: -4px 0 10px;
+  color: var(--muted);
+  font: 11px var(--mono);
+}
+.tl-legend .lg::before {
+  content: '';
+  display: inline-block;
+  vertical-align: middle;
+  margin-right: 6px;
+  width: 2px;
+  height: 12px;
+  background: var(--ink-canary);
+}
+.tl-legend .lg.bar::before {
+  width: 16px;
+  height: 6px;
+  background: var(--text);
+}
+.tl-legend .lg.reused::before {
+  background: var(--bad);
+}
+.steps-note {
+  margin: 0 0 8px;
+}
+button.step.gap {
+  all: unset;
+  box-sizing: border-box;
+  display: block;
+  width: 100%;
+  padding: 14px 0;
+  border-bottom: 1px solid var(--line);
+  text-align: center;
+  color: var(--accent);
+  cursor: pointer;
+}
+button.step.gap:focus-visible {
+  outline: 2px solid var(--accent);
+}
+.step a.w {
+  color: inherit;
+  text-decoration: none;
+}
+.step a.w:hover {
+  color: var(--accent);
+  text-decoration: underline;
 }
 .step {
   display: grid;
-  grid-template-columns: 64px 120px minmax(0, 1fr);
+  grid-template-columns: 72px 120px minmax(0, 1fr);
   gap: 14px;
   align-items: baseline;
   padding: 14px 0;
@@ -1610,4 +1732,9 @@ th.num .sort {
 }
 .muted.small {
   font-size: 12px;
+}
+
+/* Category badges never break across lines ("AI / AGENT"). */
+.cat {
+  white-space: nowrap;
 }

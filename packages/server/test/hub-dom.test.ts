@@ -578,4 +578,111 @@ describe('hub console rendering of attacker-controlled data', () => {
     expect(scrolled).toBe('cap-1');
     expect(location.hash).toBe('#/s/alpha/s1');
   });
+
+  it('actor page: sessions listed and linked, readable timeline, all steps on request', async () => {
+    document.documentElement.innerHTML = html
+      .replace(/<script src="hub.js"><\/script>/, '')
+      .replace(/<link[^>]*>/, '');
+    location.hash = '#/actors/A-1';
+    const t = now - 3_600_000;
+    const reqs = (n: number, from: number) =>
+      Array.from({ length: n }, (_, i) => ({
+        idx: i,
+        ts: from + i * 1000,
+        method: 'POST',
+        path: i % 2 ? '/mcp' : '/graphql',
+        status: 200,
+        node: i % 2 ? 'mcp-tools-list' : 'graphql-introspection',
+        markers: [],
+      }));
+    const m1 = {
+      ...session,
+      sensor: 'zrh',
+      id: 's1',
+      ip: '5.203.232.57',
+      createdAt: t,
+      lastSeenAt: t + 600_000,
+      requestCount: 900,
+      requests: reqs(60, t + 500_000),
+      canaries: [],
+    };
+    const m2 = {
+      ...session,
+      sensor: 'zrh',
+      id: 's2',
+      ip: '5.203.232.57',
+      createdAt: t + 60_000,
+      lastSeenAt: t + 700_000,
+      requestCount: 10,
+      requests: reqs(10, t + 60_000),
+      canaries: [],
+    };
+    const links = [
+      {
+        core: 'C1',
+        kind: 'jwt',
+        issuedOn: { sensor: 'zrh', id: 's1' },
+        seenOn: { sensor: 'zrh', id: 's2' },
+        issuedAt: t + 1000,
+      },
+      {
+        core: 'C2',
+        kind: 'password',
+        issuedOn: { sensor: 'zrh', id: 's1' },
+        seenOn: { sensor: 'zrh', id: 's2' },
+        issuedAt: t + 2000,
+      },
+    ];
+    const a = {
+      ...actor,
+      id: 'A-1',
+      sensors: ['zrh'],
+      crossSensor: false,
+      firstSeen: t,
+      lastSeen: t + 700_000,
+      members: [m1, m2],
+      links,
+    };
+    globalThis.fetch = (async (input: string) => {
+      const path = String(input);
+      if (/after=/.test(path)) return new Promise(() => undefined);
+      const data = path.startsWith('api/actors/A-1') ? a : body(path);
+      return new Response(JSON.stringify(data), {
+        headers: { 'content-type': 'application/json' },
+      });
+    }) as typeof fetch;
+    new Function(js)();
+    await tick();
+    // 1. Every session is listed and opens its page; so do the timeline bars.
+    const hrefs = (sel: string) =>
+      Array.from(document.querySelectorAll(sel)).map((x) => x.getAttribute('href'));
+    expect(
+      hrefs('tr.row').length + document.querySelectorAll('table.sessions tbody tr').length,
+    ).toBeGreaterThan(0);
+    expect(hrefs('.tl-bar').sort()).toEqual(['#/s/zrh/s1', '#/s/zrh/s2']);
+    // Bars span the whole session, not just the stored requests (which start later).
+    expect((document.querySelector('.tl-bar[href="#/s/zrh/s1"]') as HTMLElement).style.left).toBe(
+      '0%',
+    );
+    // 2. Markers close together share one target with a readable tooltip; no overlapping labels.
+    expect(document.querySelectorAll('.tl-tag')).toHaveLength(0);
+    const marks = document.querySelectorAll('.tl-mark');
+    expect(marks.length).toBeGreaterThan(0);
+    const tipText = Array.from(document.querySelectorAll('.tl-mark .tl-tip'))
+      .map((x) => x.textContent)
+      .join(' | ');
+    expect(tipText).toContain('Received jwt');
+    expect(tipText).toContain('Received password');
+    // Acronyms read properly, times have seconds, and the middle steps are one click away.
+    const steps = () => document.querySelectorAll('.steps .step:not(.gap)').length;
+    expect(document.querySelector('.steps')!.textContent).toContain('MCP tools list');
+    expect(document.querySelector('.steps')!.textContent).toContain('GraphQL introspection');
+    expect(document.querySelector('.steps .step .t')!.textContent).toMatch(/^\d\d:\d\d:\d\d$/);
+    expect(steps()).toBe(40);
+    (document.querySelector('button.step.gap') as HTMLButtonElement).click();
+    expect(steps()).toBeGreaterThan(40);
+    expect(document.querySelector('.steps-note')!.textContent).toContain('of 910 requests');
+    const stepLink = document.querySelector('.steps .step a.w')!;
+    expect(stepLink.getAttribute('href')).toMatch(/^#\/s\/zrh\/s[12]$/);
+  });
 });

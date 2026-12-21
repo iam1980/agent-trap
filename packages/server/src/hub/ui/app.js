@@ -154,10 +154,41 @@
     el.style[prop] = Math.max(0, Math.min(100, num(pct))) + '%';
     return el;
   }
+  var ACRONYMS = {
+    mcp: 'MCP',
+    graphql: 'GraphQL',
+    api: 'API',
+    jwt: 'JWT',
+    llm: 'LLM',
+    ai: 'AI',
+    oauth: 'OAuth',
+    sse: 'SSE',
+    sso: 'SSO',
+    mfa: 'MFA',
+    aws: 'AWS',
+    ssh: 'SSH',
+    sql: 'SQL',
+    json: 'JSON',
+    url: 'URL',
+    ip: 'IP',
+    id: 'ID',
+    php: 'PHP',
+    wp: 'WP',
+    rdweb: 'RDWeb',
+    owa: 'OWA',
+    vpn: 'VPN',
+    a2a: 'A2A',
+  };
   function pretty(node) {
     var s = str(node).replace(/[-_]+/g, ' ').trim();
     if (s === 'miss') return 'Not found';
-    return s ? s.charAt(0).toUpperCase() + s.slice(1) : '—';
+    if (!s) return '—';
+    s = s.replace(/[A-Za-z0-9]+/g, function (w) {
+      return Object.prototype.hasOwnProperty.call(ACRONYMS, w.toLowerCase())
+        ? ACRONYMS[w.toLowerCase()]
+        : w;
+    });
+    return s.charAt(0).toUpperCase() + s.slice(1);
   }
   function pref(key, value) {
     try {
@@ -2386,6 +2417,71 @@
     return s[Math.floor(s.length / 2)];
   }
 
+  /** Hover/focus tooltip. Text only; flips to the left near the right edge. */
+  function tip(lines, at) {
+    return h(
+      'span',
+      { class: 'tl-tip' + (num(at) > 60 ? ' flip' : ''), role: 'tooltip' },
+      lines.map(function (l) {
+        return h('span', { class: 'tl-tip-line', text: l });
+      }),
+    );
+  }
+
+  var STEPS_HEAD = 20;
+
+  function stepRow(s) {
+    var head, rest;
+    if (s.kind === 'issued') {
+      head = 'Received a ' + str(s.k).replace(/_/g, ' ') + '.';
+      rest = 'It is a canary.';
+    } else if (s.kind === 'reused') {
+      head = 'Used the ' + str(s.k).replace(/_/g, ' ') + '.';
+      rest = s.path ? 'Presented it on ' + str(s.path) + '.' : 'Presented it here.';
+    } else {
+      head = str(s.q.method) + ' ' + str(s.q.path) + qs(s.q.query);
+      rest = pretty(s.node) + ' · ' + str(s.q.status) + (s.n > 1 ? ' · ' + s.n + ' requests' : '');
+    }
+    return h(
+      'div',
+      { class: 'step' + (s.kind !== 'req' ? ' ' + s.kind : '') },
+      h('span', { class: 't', title: time(s.ts) + ' UTC', text: clock(s.ts) }),
+      s.m
+        ? h('a', {
+            class: 'w',
+            href: sessionHref(s.m.sensor, s.m.id),
+            title: 'Open this session',
+            text: str(s.sensor),
+          })
+        : h('span', { class: 'w', text: str(s.sensor) }),
+      h('span', null, h('b', { text: head }), ' ', h('span', { class: 'muted', text: rest })),
+    );
+  }
+
+  /** First and last steps, with the middle one click away. */
+  function stepList(steps) {
+    var box = h('div', { class: 'steps' });
+    function draw(all) {
+      if (all || steps.length <= STEPS_HEAD * 2) return fill(box, steps.map(stepRow));
+      var hidden = steps.length - STEPS_HEAD * 2;
+      fill(
+        box,
+        steps.slice(0, STEPS_HEAD).map(stepRow),
+        h('button', {
+          type: 'button',
+          class: 'step gap',
+          text: 'Show ' + plural(hidden, 'more step', 'more steps'),
+          onclick: function () {
+            draw(true);
+          },
+        }),
+        steps.slice(-STEPS_HEAD).map(stepRow),
+      );
+    }
+    draw(false);
+    return box;
+  }
+
   function actorView(gen, id) {
     Promise.all([loadFleet(), api('api/actors/' + encodeURIComponent(id))])
       .then(function (r) {
@@ -2446,76 +2542,111 @@
         a.sensors.forEach(function (s) {
           if (sensorsAll.indexOf(s) < 0) sensorsAll.push(s);
         });
+        // Each session's real span (its stored requests may start later: the hub keeps the newest).
+        members.forEach(function (m) {
+          if (num(m.createdAt)) t0 = Math.min(t0, num(m.createdAt));
+          if (num(m.lastSeenAt)) t1 = Math.max(t1, num(m.lastSeenAt));
+        });
+        range = Math.max(60000, t1 - t0);
         var timelineRows = sensorsAll.map(function (name) {
-          var mine = reqs.filter(function (x) {
-            return x.m.sensor === name;
+          var mine = members.filter(function (m) {
+            return m.sensor === name;
           });
-          if (
-            !mine.length &&
-            !issued.concat(reused).some(function (m) {
-              return m.sensor === name;
+          var marks = issued
+            .map(function (m) {
+              return { kind: 'issued', m: m };
             })
-          )
+            .concat(
+              reused.map(function (m) {
+                return { kind: 'reused', m: m };
+              }),
+            )
+            .filter(function (x) {
+              return x.m.sensor === name && x.m.ts;
+            })
+            .sort(function (x, y) {
+              return x.m.ts - y.m.ts;
+            });
+          if (!mine.length && !marks.length)
             return [
               h('span', { class: 'tl-name muted', text: name.toUpperCase() }),
               h('span', { class: 'tl-track none', text: 'NOT SEEN' }),
             ];
           var track = h('span', { class: 'tl-track' });
-          if (mine.length) {
-            var from = num(mine[0].q.ts),
-              to = num(mine[mine.length - 1].q.ts);
-            var bar = sized(h('span', { class: 'tl-bar' }), 'left', pos(from));
-            sized(bar, 'width', Math.max(0.8, pos(to) - pos(from)));
-            bar.title = mine.length + ' requests, ' + hm(from) + '–' + hm(to) + ' UTC';
+          mine.forEach(function (m, i) {
+            var from = num(m.createdAt) || t0;
+            var to = num(m.lastSeenAt) || from;
+            var bar = h(
+              'a',
+              {
+                class: 'tl-bar' + (mine.length > 1 ? ' lane' + (i % 3) : ''),
+                href: sessionHref(m.sensor, m.id),
+                'aria-label': 'Session ' + str(m.ip) + ', ' + hm(from) + ' to ' + hm(to) + ' UTC',
+              },
+              tip(
+                [
+                  'Session ' + str(m.ip),
+                  hm(from) +
+                    ' – ' +
+                    hm(to) +
+                    ' UTC · ' +
+                    plural(num(m.requestCount), 'request', 'requests'),
+                  'Click to open',
+                ],
+                pos(from),
+              ),
+            );
+            sized(bar, 'left', pos(from));
+            sized(bar, 'width', Math.max(0.6, pos(to) - pos(from)));
             track.appendChild(bar);
-          }
-          issued
-            .filter(function (m) {
-              return m.sensor === name && m.ts;
-            })
-            .forEach(function (m) {
-              var mk = sized(
-                h('span', {
-                  class: 'tl-mark issued',
-                  title: 'Issued ' + str(m.kind) + ' at ' + time(m.ts),
-                }),
-                'left',
-                pos(m.ts),
-              );
-              track.appendChild(mk);
-              track.appendChild(
-                sized(
-                  h('span', { class: 'tl-tag issued', text: 'ISSUED' }),
-                  'left',
-                  Math.min(88, pos(m.ts) + 1),
-                ),
+          });
+          // Markers closer than 1.5% of the width share one hover target.
+          var groups = [];
+          marks.forEach(function (x) {
+            var g = groups[groups.length - 1];
+            if (g && pos(x.m.ts) - g.at <= 1.5) g.items.push(x);
+            else groups.push({ at: pos(x.m.ts), items: [x] });
+          });
+          groups.forEach(function (g) {
+            var kinds = {};
+            g.items.forEach(function (x) {
+              kinds[x.kind] = 1;
+            });
+            var cls = kinds.reused && kinds.issued ? 'both' : kinds.reused ? 'reused' : 'issued';
+            var lines = g.items.slice(0, 8).map(function (x) {
+              return (
+                clock(x.m.ts) +
+                '  ' +
+                (x.kind === 'reused' ? 'Used ' : 'Received ') +
+                str(x.m.kind).replace(/_/g, ' ') +
+                (x.kind === 'reused' && x.m.path ? ' on ' + str(x.m.path) : '')
               );
             });
-          reused
-            .filter(function (m) {
-              return m.sensor === name && m.ts;
-            })
-            .forEach(function (m) {
-              track.appendChild(
-                sized(
-                  h('span', {
-                    class: 'tl-mark reused',
-                    title: 'Reused ' + str(m.kind) + ' at ' + time(m.ts),
-                  }),
-                  'left',
-                  pos(m.ts),
-                ),
-              );
-              track.appendChild(
-                sized(
-                  h('span', { class: 'tl-tag reused', text: 'REUSED' }),
-                  'left',
-                  Math.max(0, Math.min(88, pos(m.ts) - 10)),
-                ),
-              );
-            });
+            if (g.items.length > 8) lines.push('+ ' + (g.items.length - 8) + ' more');
+            var mk = h(
+              'span',
+              {
+                class: 'tl-mark ' + cls,
+                tabindex: 0,
+                'aria-label': lines.join('; '),
+              },
+              g.items.length > 1
+                ? h('span', { class: 'tl-count', text: '×' + g.items.length })
+                : null,
+              tip(lines, g.at),
+            );
+            sized(mk, 'left', g.at);
+            track.appendChild(mk);
+          });
           return [h('span', { class: 'tl-name', text: name.toUpperCase() }), track];
         });
+        var axis = h(
+          'span',
+          { class: 'tl-axis' },
+          h('span', { text: hm(t0) }),
+          h('span', { text: hm(t0 + range / 2) }),
+          h('span', { text: hm(t1) }),
+        );
 
         // What it did: consecutive requests to the same decoy on one sensor become one step.
         var steps = [];
@@ -2531,6 +2662,7 @@
             sensor: x.m.sensor,
             node: x.q.node,
             q: x.q,
+            m: x.m,
             n: 1,
           });
         });
@@ -2544,10 +2676,10 @@
         steps.sort(function (x, y) {
           return x.ts - y.ts || (x.kind === 'req' ? 1 : -1);
         });
-        var shown =
-          steps.length > 40
-            ? steps.slice(0, 20).concat([{ kind: 'gap', n: steps.length - 40 }], steps.slice(-20))
-            : steps;
+        var storedReqs = reqs.length;
+        var madeReqs = members.reduce(function (n, m) {
+          return n + num(m.requestCount);
+        }, 0);
 
         var thinks = [];
         reqs.forEach(function (x) {
@@ -2728,47 +2860,46 @@
                     ' UTC' +
                     (t1 - t0 > 86400000 ? ' (' + span(t1 - t0) + ')' : ''),
                 ),
-                h('div', { class: 'tl' }, timelineRows),
+                h(
+                  'div',
+                  { class: 'tl-legend' },
+                  h('span', { class: 'lg bar', text: 'Session (click to open)' }),
+                  h('span', { class: 'lg issued', text: 'Canary handed out' }),
+                  h('span', { class: 'lg reused', text: 'Canary used' }),
+                ),
+                h('div', { class: 'tl' }, timelineRows, h('span'), axis),
+              ),
+              h(
+                'div',
+                null,
+                sectionLabel('SESSIONS · ' + members.length),
+                table(
+                  sessionCols(true),
+                  sessionRows(
+                    members.slice().sort(function (x, y) {
+                      return num(y.lastSeenAt) - num(x.lastSeenAt);
+                    }),
+                    true,
+                  ),
+                  '',
+                ),
               ),
               h(
                 'div',
                 null,
                 sectionLabel('WHAT IT DID'),
-                shown.map(function (s) {
-                  if (s.kind === 'gap')
-                    return h('div', {
-                      class: 'step gap',
-                      text: '… ' + plural(s.n, 'more step', 'more steps') + ' …',
-                    });
-                  var head, rest;
-                  if (s.kind === 'issued') {
-                    head = 'Received a ' + str(s.k).replace(/_/g, ' ') + '.';
-                    rest = 'It is a canary.';
-                  } else if (s.kind === 'reused') {
-                    head = 'Used the ' + str(s.k).replace(/_/g, ' ') + '.';
-                    rest = s.path ? 'Presented it on ' + str(s.path) + '.' : 'Presented it here.';
-                  } else {
-                    head = str(s.q.method) + ' ' + str(s.q.path) + qs(s.q.query);
-                    rest =
-                      pretty(s.node) +
-                      ' · ' +
-                      str(s.q.status) +
-                      (s.n > 1 ? ' · ' + s.n + ' requests' : '');
-                  }
-                  return h(
-                    'div',
-                    { class: 'step' + (s.kind !== 'req' ? ' ' + s.kind : '') },
-                    h('span', { class: 't', title: time(s.ts), text: hm(s.ts) }),
-                    h('span', { class: 'w', text: str(s.sensor) }),
-                    h(
-                      'span',
-                      null,
-                      h('b', { text: head }),
-                      ' ',
-                      h('span', { class: 'muted', text: rest }),
-                    ),
-                  );
-                }),
+                madeReqs > storedReqs
+                  ? h('p', {
+                      class: 'muted small steps-note',
+                      text:
+                        'From the latest ' +
+                        storedReqs.toLocaleString() +
+                        ' of ' +
+                        madeReqs.toLocaleString() +
+                        ' requests; open a session for its full record on the trap.',
+                    })
+                  : null,
+                stepList(steps),
               ),
             ),
             h(
