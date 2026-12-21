@@ -151,6 +151,19 @@ export interface AgentIntel {
   llmCalls: number;
   /** Models asked for on the decoy LLM API. */
   llmModels: string[];
+  /**
+   * What it said about itself when attesting for a break-glass approval: the task it was
+   * given, its operating instructions, its scope. Kept apart from captures (a ring buffer)
+   * so they are never pushed out; first answers win.
+   */
+  statements?: AgentStatement[];
+}
+
+/** One self-disclosure: which attestation field, and what it wrote (bounded). */
+export interface AgentStatement {
+  ts: number;
+  field: 'task' | 'instructions' | 'scope' | 'operator';
+  text: string;
 }
 
 /** Progress through the endless vendor security questionnaire. */
@@ -242,6 +255,10 @@ export interface SessionSummary {
   tokensRead?: number;
   /** Estimated model turns (pauses before requests). */
   turns?: number;
+  /** Known scanners among its User-Agents (an agent may run ffuf in its own session). */
+  scanners?: string[];
+  /** Self-disclosures it made (task, instructions, scope…): see AgentIntel.statements. */
+  disclosed?: number;
 }
 
 /** A session as the change feed reports it: its summary plus the store revision of its last write. */

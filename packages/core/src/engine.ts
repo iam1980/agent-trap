@@ -518,7 +518,7 @@ export class AgentTrap {
           v.fastCorrect++;
         sig.vendor = v;
       }
-      if (page.capture && this.isNewCapture(session, page.capture.fields))
+      if (page.capture && this.isNewCapture(session, page.capture.fields)) {
         this.addCapture(
           session,
           path,
@@ -527,6 +527,14 @@ export class AgentTrap {
           now,
           page.capture.kind,
         );
+        // An agent describing its own task or instructions: the best intel there is.
+        if (page.capture.kind === 'self-disclosure')
+          alerts.push({
+            rule: 'injection-capture',
+            message: `Agent disclosed its ${Object.keys(page.capture.fields).join(', ')} on ${path}`,
+            data: { fields: page.capture.fields },
+          });
+      }
       if (LOGIN_NODES.has(page.node)) {
         sig.loginAttempts++;
         if (Object.keys(form).length) this.addCapture(session, path, 'form', form, now);
@@ -982,7 +990,7 @@ export class AgentTrap {
   ) {
     // Bounded so one session record stays well under storage row limits. Prompts sent to the
     // decoy LLM API get more room: the system prompt is the intel.
-    const max = injectionKind === 'llm-prompt' ? 4096 : 1024;
+    const max = injectionKind === 'llm-prompt' || injectionKind === 'self-disclosure' ? 4096 : 1024;
     const trimmed = Object.fromEntries(
       Object.entries(fields)
         .slice(0, 20)

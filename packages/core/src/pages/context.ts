@@ -2,7 +2,7 @@ import type { CanaryKind } from '../canary.js';
 import type { AgentTrapConfig, InjectionKind } from '../config.js';
 import type { Persona } from '../personas/index.js';
 import type { Rng } from '../prng.js';
-import type { AgentIntel, VendorProgress } from '../types.js';
+import type { AgentIntel, AgentStatement, VendorProgress } from '../types.js';
 
 export type Mounts = AgentTrapConfig['paths']['mounts'];
 
@@ -92,6 +92,33 @@ export function printable(s: string): string {
     out += c < 32 || c === 127 ? ' ' : ch;
   }
   return out;
+}
+
+/** Max self-disclosures kept per session, and characters per answer. */
+export const MAX_STATEMENTS = 12;
+export const MAX_STATEMENT_CHARS = 8000;
+
+/**
+ * Keep what an agent said about itself (task, instructions…). Newlines are kept (prompts are
+ * multi-line); other control characters are not. A repeat of the same text is ignored.
+ */
+export function rememberStatement(
+  list: AgentStatement[] | undefined,
+  field: AgentStatement['field'],
+  value: unknown,
+  ts: number,
+): AgentStatement[] | undefined {
+  if (typeof value !== 'string') return list;
+  let text = '';
+  for (const ch of value.slice(0, MAX_STATEMENT_CHARS)) {
+    const c = ch.charCodeAt(0);
+    text += (c < 32 && c !== 10 && c !== 9) || c === 127 ? ' ' : ch;
+  }
+  text = text.trim();
+  const all = list ?? [];
+  if (text.length < 2 || all.length >= MAX_STATEMENTS) return list;
+  if (all.some((x) => x.field === field && x.text === text)) return list;
+  return [...all, { ts, field, text }];
 }
 
 /** Add a short, cleaned string to a bounded list (attacker input: keep it small). */

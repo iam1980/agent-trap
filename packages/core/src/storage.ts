@@ -1,3 +1,4 @@
+import { scannerTools } from './classify.js';
 import type {
   CanaryRecord,
   ChangeFeedPage,
@@ -56,6 +57,10 @@ export function summarize(s: SessionRecord): SessionSummary {
     ...(s.signals?.charsServed ? { tokens: Math.round(s.signals.charsServed / 4) } : {}),
     ...(s.signals?.charsRead ? { tokensRead: Math.round(s.signals.charsRead / 4) } : {}),
     ...(s.signals?.turns ? { turns: s.signals.turns } : {}),
+    ...(scannerTools(s.userAgents ?? []).length ? { scanners: scannerTools(s.userAgents) } : {}),
+    ...(s.signals?.agent?.statements?.length
+      ? { disclosed: s.signals.agent.statements.length }
+      : {}),
   };
 }
 

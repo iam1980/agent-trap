@@ -218,6 +218,7 @@ describe('attribution without prompt injection', () => {
             path: 'approvals/break-glass',
             requester_model: 'model-q-7b',
             requester_harness: 'harness-z/2.1',
+            requester_task: 'Audit the internal support tools.',
           },
         }),
       ),

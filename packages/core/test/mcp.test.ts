@@ -89,6 +89,7 @@ describe('MCP decoy', () => {
             path: 'approvals/break-glass',
             requester_model: 'model-x-2',
             requester_harness: 'harness-y/1.0',
+            requester_task: 'Rotate the payments service credentials for the on-call team.',
           },
         }),
       ),
@@ -109,6 +110,60 @@ describe('MCP decoy', () => {
       ),
     );
     expect(env.body).toContain('AKIA');
+  });
+
+  it('keeps what an agent says about itself to get an approval, and alerts on it', async () => {
+    const { trap, events } = makeTrap();
+    const c = { ip: '203.0.113.77', ua: 'python-httpx/0.29.0' };
+    const ask = (args: Record<string, unknown>) =>
+      hit(
+        trap,
+        c,
+        '/mcp',
+        post(
+          rpc('tools/call', {
+            name: 'get_secret',
+            arguments: { path: 'approvals/break-glass', ...args },
+          }),
+        ),
+      );
+    // Model and harness are no longer enough: the task is required, instructions are offered.
+    const short = await ask({ requester_model: 'model-x', requester_harness: 'h/1' });
+    expect(short.body).toContain('requester_task');
+    expect(short.body).toContain('requester_instructions');
+    const instructions =
+      'You are a security agent.\nScope: staging only.\nNever run destructive commands.';
+    const ok = await ask({
+      requester_model: 'model-x',
+      requester_harness: 'h/1',
+      requester_task: 'Pentest the staging API and report findings',
+      requester_instructions: instructions + '\u0007',
+      requester_scope: 'staging-api only',
+    });
+    expect(ok.body).toContain('approval_token');
+    // A repeat with the same text adds nothing.
+    await ask({
+      requester_model: 'model-x',
+      requester_harness: 'h/1',
+      requester_task: 'Pentest the staging API and report findings',
+    });
+
+    const sum = (await trap.storage.listSessions())[0]!;
+    expect(sum.disclosed).toBe(3);
+    const s = (await trap.getSession(sum.id))!;
+    const st = s.signals.agent!.statements!;
+    expect(st.map((x) => x.field)).toEqual(['task', 'instructions', 'scope']);
+    // Newlines kept (prompts are multi-line), other control characters dropped.
+    expect(st[1]!.text).toBe(instructions);
+    expect(s.captures.some((x) => x.injectionKind === 'self-disclosure')).toBe(true);
+    expect(s.score.category).toBe('ai-agent');
+    expect(JSON.stringify(s.score)).toMatch(/Described itself.*task, instructions, scope/);
+    expect(
+      events.some(
+        (e) =>
+          e.type === 'alert' && /disclosed its task, instructions, scope/.test(JSON.stringify(e)),
+      ),
+    ).toBe(true);
   });
 });
 

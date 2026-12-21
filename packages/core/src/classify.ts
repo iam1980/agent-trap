@@ -144,6 +144,16 @@ export function stackOf(path: string): string | undefined {
   return undefined;
 }
 
+/** Every known scanner among the User-Agents, e.g. ffuf run from an agent's session. */
+export function scannerTools(uas: string[]): string[] {
+  const out: string[] = [];
+  for (const u of uas) {
+    const t = match(SCANNER_TOOLS, u);
+    if (t && !out.includes(t)) out.push(t);
+  }
+  return out;
+}
+
 /** A known scanner among the User-Agents (ffuf run by an agent is still ffuf). */
 function scanToolOf(uas: string[]): string | undefined {
   for (const u of uas) {
@@ -257,6 +267,12 @@ export function classifySession(s: SessionRecord): Classification5 {
     add('ai-agent', 15, `Connected with an MCP/OAuth client that names itself "${agentClient}"`);
   if (intel?.toolCalls)
     add('ai-agent', 20, `Called ${intel.toolCalls} tool(s) on the decoy MCP server`);
+  if (intel?.statements?.length)
+    add(
+      'ai-agent',
+      30,
+      `Described itself to get an approval: its ${[...new Set(intel.statements.map((x) => x.field))].join(', ')}`,
+    );
 
   // --- Vulnerability scanner: wordlists, payloads, no engagement -----------------------
   if (scannerClient) add('scanner', 40, `MCP client names itself a scanner ("${scannerClient}")`);
