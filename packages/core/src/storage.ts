@@ -125,6 +125,7 @@ export class MemoryStorage implements TrapStorage {
       cursor: page.length ? page[page.length - 1]![1] : Math.max(after, 0),
       changes,
       more: ids.length > page.length,
+      remaining: ids.length - page.length,
     };
   }
 

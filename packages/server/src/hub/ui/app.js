@@ -330,6 +330,7 @@
 
   var main = document.getElementById('main');
   var statsEl = document.getElementById('stats');
+  var syncEl = document.getElementById('sync');
   var hubInfo = document.getElementById('hub-info');
   var banner = document.getElementById('banner');
   var themeEl = document.getElementById('theme');
@@ -418,6 +419,131 @@
       }),
     );
     banner.hidden = false;
+  }
+
+  // --- sync monitor (sidebar, every page) ----------------------------------------------------
+
+  function syncBar(pct, cls) {
+    var bar = h('span', { class: 'sbar' + (cls ? ' ' + cls : '') });
+    var fillEl = h('span', { class: 'sfill' });
+    if (pct != null) fillEl.style.width = Math.max(0, Math.min(100, pct)) + '%';
+    bar.appendChild(fillEl);
+    return bar;
+  }
+
+  function etaText(sec) {
+    if (sec == null) return '';
+    if (sec < 60) return '~' + Math.max(1, Math.round(sec)) + ' S';
+    if (sec < 3600) return '~' + Math.round(sec / 60) + ' MIN';
+    return '~' + Math.round(sec / 3600) + ' H';
+  }
+
+  function renderSync(d) {
+    var list = (d && Array.isArray(d.sensors) ? d.sensors : []).filter(function (s) {
+      return s && typeof s === 'object';
+    });
+    if (!list.length) return fill(syncEl);
+    var syncing = list.filter(function (s) {
+      return s.sync && s.sync.active;
+    });
+    var down = list.filter(function (s) {
+      return s.status !== 'online' || s.silent;
+    });
+    if (!syncing.length && !down.length) {
+      syncEl.className = 'side-sync idle';
+      return fill(
+        syncEl,
+        h('span', { class: 'ok', text: '● ' + list.length + ' / ' + list.length + ' IN SYNC' }),
+      );
+    }
+    syncEl.className = 'side-sync';
+    var done = 0;
+    var total = 0;
+    var known = true;
+    var eta = 0;
+    syncing.forEach(function (s) {
+      done += num(s.sync.done);
+      if (s.sync.total == null) known = false;
+      else total += num(s.sync.total);
+      if (s.sync.etaSec == null) known = false;
+      else eta = Math.max(eta, num(s.sync.etaSec));
+    });
+    var head = syncing.length
+      ? h(
+          'span',
+          { class: 'srow head' },
+          h('span', { class: 'accent', text: '◐ SYNCING' }),
+          h('span', { class: 'k', text: known ? etaText(eta) : '' }),
+        )
+      : h(
+          'span',
+          { class: 'srow head' },
+          h('span', {
+            class: 'amber',
+            text: '○ ' + down.length + ' OF ' + list.length + ' NOT CONNECTED',
+          }),
+        );
+    var overall = syncing.length
+      ? [
+          syncBar(known && total ? (done / total) * 100 : null, known && total ? '' : 'busy'),
+          h('span', {
+            class: 'k',
+            text:
+              done.toLocaleString() +
+              (known && total ? ' / ' + total.toLocaleString() : '') +
+              ' SESSIONS',
+          }),
+        ]
+      : null;
+    var rows = list.map(function (s) {
+      var sy = s.sync || {};
+      var label;
+      var tone;
+      var bar;
+      if (sy.active) {
+        label = sy.pct != null ? sy.pct + '%' : '…';
+        tone = '';
+        bar = syncBar(sy.pct, sy.pct != null ? '' : 'busy');
+      } else if (s.status === 'online' && !s.silent) {
+        label = '✓';
+        tone = 'ok';
+        bar = syncBar(100, 'done');
+      } else {
+        label = s.status === 'connecting' ? 'WAIT' : 'OFF';
+        tone = 'amber';
+        bar = syncBar(0, '');
+      }
+      var title = sy.active
+        ? num(sy.done).toLocaleString() +
+          (sy.total != null ? ' of ' + num(sy.total).toLocaleString() : '') +
+          ' sessions' +
+          (sy.behindMs != null ? ', ' + age(num(sy.behindMs)) + ' behind' : '')
+        : s.status === 'online' && !s.silent
+          ? 'Up to date'
+          : str(s.lastError) || 'Waiting for the tunnel';
+      return h(
+        'a',
+        { class: 'srow', href: sensorHref(s.name), title: title },
+        h('span', { class: 'sname', text: str(s.name) }),
+        bar,
+        h('span', { class: 'slabel' + (tone ? ' ' + tone : ''), text: label }),
+      );
+    });
+    fill(syncEl, head, overall, rows);
+  }
+
+  function loadSync() {
+    api('api/sync')
+      .then(function (d) {
+        renderSync(d);
+        var busy = (d.sensors || []).some(function (s) {
+          return s && s.sync && s.sync.active;
+        });
+        setTimeout(loadSync, busy ? 2000 : 8000);
+      })
+      .catch(function () {
+        setTimeout(loadSync, 8000);
+      });
   }
 
   function loadFleet() {
@@ -514,13 +640,16 @@
 
   function instrument(s, i) {
     var live = s.status === 'online' && !s.silent;
-    var status = live
-      ? '● LIVE · ' + ageCaps(Date.now() - (s.lastContact || s.lastOk || Date.now()))
-      : s.status === 'connecting'
-        ? '○ CONNECTING'
-        : s.lastContact
-          ? '○ SILENT · ' + ageCaps(Date.now() - s.lastContact)
-          : '○ UNREACHABLE';
+    var catching = !!(s.sync && s.sync.active);
+    var status = catching
+      ? '◐ SYNCING' + (s.sync.pct != null ? ' ' + num(s.sync.pct) + '%' : '')
+      : live
+        ? '● LIVE · ' + ageCaps(Date.now() - (s.lastContact || s.lastOk || Date.now()))
+        : s.status === 'connecting'
+          ? '○ CONNECTING'
+          : s.lastContact
+            ? '○ SILENT · ' + ageCaps(Date.now() - s.lastContact)
+            : '○ UNREACHABLE';
     var who = s.who24 || {};
     var mixKeys = ['ai-agent', 'scanner', 'human', 'crawler'];
     var mixMax = Math.max.apply(
@@ -580,8 +709,10 @@
         { class: 'row' },
         h('span', { class: 'k', text: 'STATUS' }),
         h('span', {
-          class: live ? 'ok' : s.status === 'connecting' ? 'k' : 'amber',
-          title: s.lastError || null,
+          class: catching ? 'accent' : live ? 'ok' : s.status === 'connecting' ? 'k' : 'amber',
+          title: catching
+            ? 'Catching up on what the trap recorded while the hub was away'
+            : s.lastError || null,
           text: status,
         }),
       ),
@@ -599,11 +730,18 @@
         h(
           'span',
           { class: 'pace' },
-          [
-            [(num(hr.requests) / 60).toFixed(1), 'REQ/MIN', num(hr.requests) + ' requests'],
-            [num(hr.ips).toLocaleString(), 'IPS', 'Distinct client addresses'],
-            [hr.tokens ? compact(hr.tokens) : '0', 'TOKENS', 'Attacker tokens burned'],
-          ].map(function (x) {
+          (catching
+            ? [
+                ['—', 'REQ/MIN', 'Fills in when the catch-up ends'],
+                ['—', 'IPS', 'Fills in when the catch-up ends'],
+                ['—', 'TOKENS', 'Fills in when the catch-up ends'],
+              ]
+            : [
+                [(num(hr.requests) / 60).toFixed(1), 'REQ/MIN', num(hr.requests) + ' requests'],
+                [num(hr.ips).toLocaleString(), 'IPS', 'Distinct client addresses'],
+                [hr.tokens ? compact(hr.tokens) : '0', 'TOKENS', 'Attacker tokens burned'],
+              ]
+          ).map(function (x) {
             return h(
               'span',
               { class: 'pv', title: x[2] },
@@ -2749,6 +2887,8 @@
       fleetView(gen);
     }, 10000);
   }
+
+  loadSync();
 
   window.addEventListener('hashchange', function () {
     fill(main);

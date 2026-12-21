@@ -383,8 +383,13 @@
 }
 .pace {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
+  /* Sized to content: on narrow cards equal thirds ran REQ/MIN into IPS. */
+  grid-template-columns: repeat(3, auto);
+  justify-content: space-between;
+  gap: 6px;
+}
+.pace .k {
+  white-space: nowrap;
 }
 .pace .pv {
   display: flex;
@@ -1368,4 +1373,90 @@ body[data-page='fleet'] .page-main.eyes {
 }
 .sessions .catwrap .tool {
   overflow-wrap: anywhere;
+}
+
+/* --- sync monitor (sidebar) ------------------------------------------------------------ */
+.accent {
+  color: var(--accent);
+}
+.side-sync {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--line-strong);
+  background: var(--panel);
+  font: 11px var(--mono);
+  letter-spacing: 0.06em;
+}
+.side-sync:empty {
+  display: none;
+}
+.side-sync.idle {
+  border-width: 1px 0 0;
+  background: transparent;
+  padding: 10px 6px 0;
+}
+.side-sync .srow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text);
+  text-decoration: none;
+  min-height: 20px;
+}
+.side-sync a.srow:hover {
+  color: var(--accent);
+}
+.side-sync .srow.head {
+  justify-content: space-between;
+}
+.side-sync .sname {
+  flex: 0 0 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.side-sync .slabel {
+  flex: 0 0 36px;
+  text-align: right;
+}
+.side-sync .sbar {
+  flex: 1;
+  position: relative;
+  display: block;
+  height: 4px;
+  min-width: 24px;
+  background: var(--line);
+  overflow: hidden;
+}
+.side-sync .sfill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 0;
+  background: var(--accent);
+}
+.side-sync .sbar.done .sfill {
+  background: var(--ok);
+}
+/* Total unknown (trap older than 0.5.1): a moving segment instead of a percentage. */
+.side-sync .sbar.busy .sfill {
+  width: 35%;
+  animation: sync-busy 1.4s ease-in-out infinite;
+}
+@keyframes sync-busy {
+  from {
+    left: -35%;
+  }
+  to {
+    left: 100%;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .side-sync .sbar.busy .sfill {
+    animation: none;
+    left: 0;
+    width: 100%;
+    opacity: 0.5;
+  }
 }

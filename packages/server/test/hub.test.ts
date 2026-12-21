@@ -6,6 +6,7 @@ import { loadConfig } from '../src/config.js';
 import { startServer, type RunningServer } from '../src/server.js';
 import { addSensor, readSensors, removeSensor } from '../src/hub/sensors.js';
 import { startHub, type RunningHub } from '../src/hub/server.js';
+import { HubStore } from '../src/hub/store.js';
 
 const SECRET = 'fleet-shared-secret-0123456789abcdef';
 const HUB_TOKEN = 'hub-read-token-0123456789';
@@ -360,5 +361,33 @@ describe('hub probe labels', () => {
     ).toBe('/rdweb/…');
     expect(probeLabel('/a/' + 'x'.repeat(60))).toBe('/a/…');
     expect(probeLabel('/%E0%A4%A')).toBe('/%E0%A4%A'); // undecodable: kept as is
+  });
+
+  it('tracks a catch-up: progress, time left, then done', () => {
+    const store = new HubStore(':memory:');
+    const t0 = 1_000_000;
+    expect(store.syncProgress('a', t0)).toEqual({ active: false });
+    // A page with more behind it: 4 sessions here, 6 after it.
+    store.syncPage('a', 4, true, 6, t0);
+    for (let i = 0; i < 4; i++) store.syncStep('a', t0 - 3_600_000, t0 + (i + 1) * 1000);
+    store.syncPageDone('a', true, t0 + 4000);
+    expect(store.syncProgress('a', t0 + 4000)).toEqual({
+      active: true,
+      done: 4,
+      total: 10,
+      pct: 40,
+      etaSec: 6,
+      behindMs: 3_600_000 + 4000,
+    });
+    // Old trap: no count, so no total.
+    store.syncPage('b', 2, true, undefined, t0);
+    expect(store.syncProgress('b', t0)).toMatchObject({ active: true, total: null, pct: null });
+    // The last page ends it; a live trap's small pages never start one.
+    store.syncPage('a', 6, false, 0, t0 + 5000);
+    store.syncPageDone('a', false, t0 + 6000);
+    expect(store.syncProgress('a', t0 + 6000)).toEqual({ active: false });
+    store.syncPage('c', 3, false, 0, t0);
+    expect(store.syncProgress('c', t0)).toEqual({ active: false });
+    store.close();
   });
 });

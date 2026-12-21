@@ -119,6 +119,7 @@ export class SqliteStorage implements TrapStorage {
         "UPDATE meta SET v = CAST(v AS INTEGER) + 1 WHERE k = 'rev' RETURNING v",
       ),
       changes: this.db.prepare('SELECT rev, data FROM sessions WHERE rev > ? ORDER BY rev LIMIT ?'),
+      changesAfter: this.db.prepare('SELECT COUNT(*) AS n FROM sessions WHERE rev > ?'),
       byTag: this.db.prepare(
         'SELECT id FROM sessions WHERE tag = ? ORDER BY last_seen DESC LIMIT 1',
       ),
@@ -182,12 +183,10 @@ export class SqliteStorage implements TrapStorage {
       ...summarize(JSON.parse(r.data) as SessionRecord),
       rev: Number(r.rev),
     }));
-    return {
-      epoch: this.epoch,
-      cursor: changes.length ? changes[changes.length - 1]!.rev : Math.max(after, 0),
-      changes,
-      more: rows.length > n,
-    };
+    const cursor = changes.length ? changes[changes.length - 1]!.rev : Math.max(after, 0);
+    const more = rows.length > n;
+    const remaining = more ? Number((this.st.changesAfter!.get(cursor) as { n: number }).n) : 0;
+    return { epoch: this.epoch, cursor, changes, more, remaining };
   }
 
   async findSessionByTag(tag: string): Promise<string | undefined> {

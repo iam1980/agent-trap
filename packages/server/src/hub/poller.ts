@@ -31,6 +31,8 @@ interface ChangePage {
   cursor: number;
   changes: Change[];
   more: boolean;
+  /** Sessions changed after this page (traps 0.5.1+). */
+  remaining?: number;
 }
 interface Detail {
   session: {
@@ -168,11 +170,14 @@ export class SensorPoller {
     }
     // A sensor seen for the first time is backfilled quietly (no per-request events).
     const backfill = state.cursor === 0;
+    this.store.syncPage(name, page.changes.length, page.more, page.remaining, Date.now());
     for (const c of page.changes) {
       if (this.ctl.signal.aborted) return 0;
       await this.syncSession(c, backfill);
+      this.store.syncStep(name, Number(c.lastSeenAt) || 0, Date.now());
     }
     this.store.setCursor(name, page.epoch, page.cursor);
+    this.store.syncPageDone(name, page.more, Date.now());
     if (!this.store.state(name).lastOk) void this.health();
     return page.changes.length;
   }

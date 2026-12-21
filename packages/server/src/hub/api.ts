@@ -112,6 +112,7 @@ export function createHubHandler(opts: HubApiOptions) {
       cursor: st.cursor,
       ...counts,
       who24: store.activeByCategory(cfg.name, t - DAY),
+      sync: store.syncProgress(cfg.name, t),
       lastHour: store.activitySince(cfg.name, t - HOUR),
       probes24: store.topProbes(cfg.name, t - DAY, 3),
       hourly: store.hourly(cfg.name, t, 48),
@@ -202,6 +203,33 @@ export function createHubHandler(opts: HubApiOptions) {
       return Number.isFinite(v) && v >= 0 ? Math.min(v, max) : d;
     };
 
+    // Small and cheap: the console polls it every few seconds for the sidebar sync monitor.
+    if (path === '/api/sync') {
+      const t = now();
+      return respond(200, {
+        now: t,
+        sensors: opts.sensors().map((cfg) => {
+          const st = store.state(cfg.name);
+          const online =
+            st.lastOk != null &&
+            t - st.lastOk < ONLINE_MS &&
+            !(st.lastErrorAt != null && st.lastErrorAt > st.lastOk);
+          const contact = st.lastContact ?? st.lastOk;
+          return {
+            name: cfg.name,
+            status: online
+              ? 'online'
+              : st.lastOk == null && st.lastError == null
+                ? 'connecting'
+                : 'offline',
+            silent: contact != null && t - contact > SILENT_MS,
+            lastContact: contact,
+            lastError: st.lastError,
+            sync: store.syncProgress(cfg.name, t),
+          };
+        }),
+      });
+    }
     if (path === '/api/fleet') {
       const t = now();
       const cfgs = opts.sensors();

@@ -206,6 +206,26 @@ function body(path: string): unknown {
       lastSeq: 6,
     };
   if (path.startsWith('api/events')) return { events, lastSeq: 6 };
+  if (path.startsWith('api/sync'))
+    return {
+      now,
+      sensors: [
+        {
+          name: EVIL,
+          status: 'online',
+          silent: false,
+          sync: { active: true, done: 120, total: 300, pct: 40, etaSec: 90, behindMs: 3_600_000 },
+        },
+        {
+          name: 'old-trap',
+          status: 'online',
+          silent: false,
+          sync: { active: true, done: 50, total: null, pct: null, etaSec: null, behindMs: null },
+        },
+        { name: 'quiet', status: 'online', silent: false, sync: { active: false } },
+        { name: 'down', status: 'offline', silent: true, lastError: EVIL, sync: { active: false } },
+      ],
+    };
   if (path.startsWith('api/traffic'))
     return {
       days: [
@@ -364,5 +384,55 @@ describe('hub console rendering of attacker-controlled data', () => {
     dark.click();
     expect(document.documentElement.getAttribute('data-theme')).toBe('dark');
     expect(window.localStorage.getItem('hub.theme')).toBe('dark');
+  });
+
+  it('sync monitor: catch-up progress in the sidebar, dashes on a catching-up card', async () => {
+    document.documentElement.innerHTML = html
+      .replace(/<script src="hub.js"><\/script>/, '')
+      .replace(/<link[^>]*>/, '');
+    location.hash = '#/';
+    globalThis.fetch = (async (input: string) => {
+      const path = String(input);
+      if (/after=/.test(path)) return new Promise(() => undefined);
+      let data = body(path) as Record<string, unknown>;
+      if (path.startsWith('api/fleet')) {
+        const f = data as { sensors: Record<string, unknown>[] };
+        data = {
+          ...f,
+          sensors: [
+            {
+              ...f.sensors[0],
+              sync: { active: true, done: 120, total: 300, pct: 40, etaSec: 90, behindMs: 1 },
+            },
+            f.sensors[1],
+          ],
+        };
+      }
+      return new Response(JSON.stringify(data), {
+        headers: { 'content-type': 'application/json' },
+      });
+    }) as typeof fetch;
+    new Function(js)();
+    await tick();
+    const sync = document.getElementById('sync')!;
+    expect(sync.textContent).toContain('◐ SYNCING');
+    // Totals only when every catching-up trap reports one (old-trap does not).
+    expect(sync.textContent).toContain('170 SESSIONS');
+    expect(sync.textContent).toContain('40%');
+    expect(sync.querySelectorAll('.sbar.busy').length).toBe(2);
+    expect(Array.from(sync.querySelectorAll('.sname')).map((n) => n.textContent)).toEqual([
+      EVIL,
+      'old-trap',
+      'quiet',
+      'down',
+    ]);
+    expect(sync.querySelectorAll('img, script').length).toBe(0);
+    const card = document.querySelectorAll('.inst')[0]!;
+    expect(card.textContent).toContain('◐ SYNCING 40%');
+    expect(Array.from(card.querySelectorAll('.pace b')).map((b) => b.textContent)).toEqual([
+      '—',
+      '—',
+      '—',
+    ]);
   });
 });

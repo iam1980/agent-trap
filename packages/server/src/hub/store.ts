@@ -279,10 +279,24 @@ export function probeLabel(path: string): string {
   );
 }
 
+/** A sensor catching up on its change feed (in memory: it only matters while the hub runs). */
+export interface SyncProgress {
+  active: boolean;
+  startedAt: number;
+  /** Sessions fetched since the catch-up started. */
+  done: number;
+  /** Sessions still to fetch, when the trap reports it (0.5.1+); null = unknown. */
+  pending: number | null;
+  /** How old the newest synced session is: how far behind the hub still is. */
+  behindMs: number | null;
+  finishedAt?: number;
+}
+
 export class HubStore {
   readonly db: DatabaseSync;
   private readonly st: Record<string, StatementSync>;
   private inserts = 0;
+  private readonly syncs = new Map<string, SyncProgress>();
 
   constructor(path: string) {
     if (path !== ':memory:') {
@@ -391,6 +405,52 @@ export class HubStore {
       lastContact: r.last_contact == null ? null : Number(r.last_contact),
       lastError: (r.last_error as string | null) ?? null,
       lastErrorAt: r.last_error_at == null ? null : Number(r.last_error_at),
+    };
+  }
+
+  /** A change-feed page arrived: a page with more behind it starts (or continues) a catch-up. */
+  syncPage(name: string, size: number, more: boolean, remaining: number | undefined, now: number) {
+    let s = this.syncs.get(name);
+    if (more && !s?.active) {
+      s = { active: true, startedAt: now, done: 0, pending: null, behindMs: null };
+      this.syncs.set(name, s);
+    }
+    if (!s?.active) return;
+    s.pending = typeof remaining === 'number' ? remaining + size : null;
+  }
+
+  /** One session of the current page stored. */
+  syncStep(name: string, lastSeen: number, now: number) {
+    const s = this.syncs.get(name);
+    if (!s?.active) return;
+    s.done++;
+    if (s.pending !== null) s.pending = Math.max(0, s.pending - 1);
+    s.behindMs = Math.max(0, now - lastSeen);
+  }
+
+  /** The page is stored; with nothing behind it the catch-up is over. */
+  syncPageDone(name: string, more: boolean, now: number) {
+    const s = this.syncs.get(name);
+    if (s?.active && !more) {
+      s.active = false;
+      s.pending = 0;
+      s.finishedAt = now;
+    }
+  }
+
+  syncProgress(name: string, now: number) {
+    const s = this.syncs.get(name);
+    if (!s?.active) return { active: false as const };
+    const secs = (now - s.startedAt) / 1000;
+    const rate = secs >= 2 && s.done > 0 ? s.done / secs : null;
+    const total = s.pending === null ? null : s.done + s.pending;
+    return {
+      active: true as const,
+      done: s.done,
+      total,
+      pct: total ? Math.min(99, Math.floor((s.done / total) * 100)) : null,
+      etaSec: rate && s.pending !== null ? Math.round(s.pending / rate) : null,
+      behindMs: s.behindMs,
     };
   }
 

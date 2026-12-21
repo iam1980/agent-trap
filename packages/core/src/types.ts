@@ -248,6 +248,8 @@ export interface ChangeFeedPage {
   changes: SessionChange[];
   /** More changes are waiting beyond this page. */
   more: boolean;
+  /** Sessions changed after this page's cursor (what a catching-up reader still has to fetch). */
+  remaining?: number;
 }
 
 export type TrapEventType =

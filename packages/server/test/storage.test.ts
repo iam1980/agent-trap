@@ -116,7 +116,10 @@ describe.each<[string, () => TrapStorage]>([
     const p1 = await s.listChanges!(0, 2);
     expect(p1.changes.map((c) => c.id)).toEqual(['b', 'c']);
     expect(p1.more).toBe(true);
+    // How much a catching-up reader still has to fetch (the hub's progress bar).
+    expect(p1.remaining).toBe(1);
     const p2 = await s.listChanges!(p1.cursor, 2);
+    expect(p2.remaining).toBe(0);
     expect(p2.changes.map((c) => [c.id, c.requestCount])).toEqual([['a', 2]]);
     expect(p2.more).toBe(false);
     expect(p2.epoch).toBe(p1.epoch);
