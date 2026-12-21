@@ -6,7 +6,7 @@ import { DASHBOARD_HEADERS, authorized } from '@agent-trap/core';
 import { HUB_ASSETS } from './ui/assets.generated.js';
 import { actorGroups, actorId, actorLead, refKey } from './actors.js';
 import { AlertMonitor, compareVersions, newestVersion, SILENT_MS } from './alerts.js';
-import type { SensorConfig } from './sensors.js';
+import type { IgnoreEntry, OwnMatcher, SensorConfig } from './sensors.js';
 import { SESSION_SORT, type HubStore, type StoredSession } from './store.js';
 
 export { actorGroups } from './actors.js';
@@ -20,6 +20,9 @@ const DAY = 86_400_000;
 export interface HubApiOptions {
   store: HubStore;
   sensors: () => SensorConfig[];
+  /** Your own addresses (hub ignore list): marked "yours", left out of alerts. */
+  own?: () => OwnMatcher;
+  ignore?: () => IgnoreEntry[];
   /** Required on every request when set (Bearer, or Basic with any user). */
   token?: string;
   now?: () => number;
@@ -47,8 +50,14 @@ function respond(status: number, body: unknown, extra: Record<string, string> = 
 
 const sleep = (ms: number) => new Promise((ok) => setTimeout(ok, ms));
 
-function sessionOut(s: StoredSession) {
-  return { sensor: s.sensor, ...s.summary, category: s.category };
+function sessionOut(s: StoredSession, own?: OwnMatcher) {
+  const mine = own?.(s.ip);
+  return {
+    sensor: s.sensor,
+    ...s.summary,
+    category: s.category,
+    ...(mine ? { yours: { cidr: mine.cidr, ...(mine.note ? { note: mine.note } : {}) } } : {}),
+  };
 }
 
 const versionOf = (h: Record<string, unknown> | null) =>
@@ -57,7 +66,9 @@ const versionOf = (h: Record<string, unknown> | null) =>
 export function createHubHandler(opts: HubApiOptions) {
   const { store } = opts;
   const now = opts.now ?? Date.now;
-  const monitor = opts.alerts ?? new AlertMonitor(store, opts.sensors);
+  const ownOf = opts.own ?? (() => () => undefined);
+  const monitor = opts.alerts ?? new AlertMonitor(store, opts.sensors, undefined, ownOf);
+  const out = (s: StoredSession) => sessionOut(s, ownOf());
 
   /** The trap's public address(es): the configured one, else the DNS names it reports. */
   function publicUrls(
@@ -125,6 +136,7 @@ export function createHubHandler(opts: HubApiOptions) {
     for (const e of store.eventsOfType(['canary.reused'], now() - DAY, 20)) {
       const d = e.data as { crossSensor?: boolean; kind?: string; issuedOn?: { sensor: string } };
       if (!d.crossSensor || !e.session) continue;
+      if (ownOf()(store.getSession(e.sensor, e.session)?.ip)) continue;
       const g = actorGroups(links).find((x) =>
         x.members.some((m) => refKey(m) === refKey({ sensor: e.sensor, id: e.session! })),
       );
@@ -157,7 +169,8 @@ export function createHubHandler(opts: HubApiOptions) {
           requests: members.reduce((a, m) => a + Number(m.summary.requestCount ?? 0), 0),
           ...actorLead(members),
           disclosed: members.reduce((a, m) => a + Number(m.summary.disclosed ?? 0), 0),
-          members: members.map(sessionOut),
+          yours: members.some((m) => !!ownOf()(m.ip)),
+          members: members.map(out),
           links: g.links,
         };
       })
@@ -172,7 +185,7 @@ export function createHubHandler(opts: HubApiOptions) {
       .map((m) => store.getSession(m.sensor, m.id))
       .filter((s): s is StoredSession => !!s)
       .map((s) => ({
-        ...sessionOut(s),
+        ...out(s),
         extra: s.extra,
         requests: store.requests(s.sensor, s.id, 300).reverse(),
         canaries: store.canariesOf(s.sensor, s.id),
@@ -242,6 +255,7 @@ export function createHubHandler(opts: HubApiOptions) {
       return respond(200, {
         now: t,
         hub: opts.info ? { ...opts.info, storage: 'sqlite' } : null,
+        ignore: opts.ignore?.() ?? [],
         newestVersion: newest ?? null,
         sensors,
         totals: {
@@ -294,8 +308,15 @@ export function createHubHandler(opts: HubApiOptions) {
     }
     if (path === '/api/sessions') {
       const ip = url.searchParams.get('ip');
-      if (ip) return respond(200, store.sessionsByIp(ip.slice(0, 64)).map(sessionOut));
       const sensor = url.searchParams.get('sensor') ?? undefined;
+      if (ip)
+        return respond(
+          200,
+          store
+            .sessionsByIp(ip.slice(0, 64))
+            .filter((s) => !sensor || s.sensor === sensor)
+            .map(out),
+        );
       const category = url.searchParams.get('category') ?? undefined;
       const q = url.searchParams.get('q') ?? undefined;
       const sort = url.searchParams.get('sort') ?? undefined;
@@ -308,7 +329,7 @@ export function createHubHandler(opts: HubApiOptions) {
       };
       const list = store
         .listSessions({ ...query, limit: Math.max(1, num('limit', 100, 1000)) })
-        .map(sessionOut);
+        .map(out);
       // The console asks for the total so it can say "300 of 4,210".
       if (url.searchParams.get('total') === '1')
         return respond(200, { sessions: list, total: store.countSessions(query) });
@@ -326,9 +347,9 @@ export function createHubHandler(opts: HubApiOptions) {
         .filter((x) => refKey(x) !== refKey(me))
         .map((x) => store.getSession(x.sensor, x.id))
         .filter((x): x is StoredSession => !!x)
-        .map(sessionOut);
+        .map(out);
       return respond(200, {
-        session: { ...sessionOut(s), extra: s.extra },
+        session: { ...out(s), extra: s.extra },
         requests: store.requests(s.sensor, s.id),
         canaries: store.canariesOf(s.sensor, s.id),
         actor: group ? actorId(group.members) : null,

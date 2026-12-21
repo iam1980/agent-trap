@@ -447,7 +447,12 @@ describe('hub console rendering of attacker-controlled data', () => {
       if (/after=/.test(path)) return new Promise(() => undefined);
       if (path.startsWith('api/sessions?')) asked.push(path);
       const data = path.startsWith('api/sessions?')
-        ? { sessions: [{ ...session, disclosed: 2 }], total: 4210 }
+        ? {
+            sessions: [
+              { ...session, disclosed: 2, yours: { cidr: '198.51.100.7/32', note: 'aikali' } },
+            ],
+            total: 4210,
+          }
         : body(path);
       return new Response(JSON.stringify(data), {
         headers: { 'content-type': 'application/json' },
@@ -463,6 +468,7 @@ describe('hub console rendering of attacker-controlled data', () => {
     );
     // A session that described itself is marked in the list.
     expect(document.querySelector('tbody .said-mark')!.textContent).toBe('in its own words');
+    expect(document.querySelector('tbody .yours-mark')!.textContent).toBe('yours · aikali');
     const header = (name: string) =>
       Array.from(document.querySelectorAll('th .sort')).find((b) =>
         b.textContent!.startsWith(name),

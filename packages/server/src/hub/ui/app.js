@@ -257,6 +257,20 @@
         : null,
     );
   }
+  /** Marks a session or actor from one of your own addresses (hub ignore list). */
+  function yoursMark(y) {
+    if (!y) return null;
+    var note = y && typeof y === 'object' ? str(y.note) : '';
+    return h('span', {
+      class: 'yours-mark',
+      title:
+        'From one of your own addresses' +
+        (y && y.cidr ? ' (' + str(y.cidr) + ')' : '') +
+        ': left out of alerts, never looked up or reported. Change with agent-trap hub ignore.',
+      text: 'yours' + (note ? ' · ' + note : ''),
+    });
+  }
+
   /** Marks a session or actor that described itself (task, instructions…). */
   function saidMark(n) {
     return num(n) > 0
@@ -1852,7 +1866,13 @@
       return linkRow(sessionHref(x.sensor, x.id), [
         h('td', { class: 'nowrap', title: time(x.lastSeenAt), text: ago(x.lastSeenAt) }),
         withSensor ? h('td', { class: 'mono nowrap', text: str(x.sensor) }) : null,
-        h('td', null, catBadge(x.category, x.confidence, x.tool), saidMark(x.disclosed)),
+        h(
+          'td',
+          null,
+          catBadge(x.category, x.confidence, x.tool),
+          yoursMark(x.yours),
+          saidMark(x.disclosed),
+        ),
         h('td', null, badge(x.label, x.score)),
         h('td', { class: 'mono nowrap', text: str(x.ip) }),
         h('td', { class: 'num', text: num(x.requestCount) }),
@@ -2278,6 +2298,7 @@
                 d.actor
                   ? h('a', { href: actorHref(d.actor), text: 'Actor ' + str(d.actor) })
                   : null,
+                yoursMark(s.yours),
               ),
               h('h1', { class: 'display ip', text: str(s.ip) || str(s.id) }),
               h('p', { class: 'lede', text: str(s.userAgent) || '(no user agent)' }),
@@ -2511,6 +2532,7 @@
                         ? '+ ' + a.using.map(str).join(', ')
                         : null,
                     ),
+                    yoursMark(a.yours),
                     saidMark(a.disclosed),
                   ),
                   h('td', { class: 'nowrap', title: time(a.lastSeen), text: ago(a.lastSeen) }),
@@ -2918,6 +2940,7 @@
                   text:
                     'ACTOR ' + str(a.id) + ' · ' + plural(members.length, 'SESSION', 'SESSIONS'),
                 }),
+                yoursMark(a.yours),
                 h('a', { href: '#/actors', text: 'Back to actors' }),
               ),
               h('h1', {
@@ -3340,6 +3363,7 @@
             nextPort(f.sensors) +
             ' --token=<hub-token> --region=<REGION>',
           'agent-trap hub remove <name>',
+          'agent-trap hub ignore add <ip|cidr> --note "test box"',
           'agent-trap hub --port ' +
             str(hub.port || 9000) +
             (hub.dir ? ' --dir ' + str(hub.dir) : ''),
@@ -3410,6 +3434,24 @@
                 ]);
               }),
               'No sensors yet.',
+            ),
+            h('h2', { class: 'mid-title', text: 'Your addresses' }),
+            h('p', {
+              class: 'muted',
+              text: 'Sessions from these are marked yours, left out of alerts and never looked up or reported to outside services. Add your test boxes and office here.',
+            }),
+            table(
+              [['Address or network'], ['Note'], ['Added']],
+              (Array.isArray(f.ignore) ? f.ignore : []).map(function (e) {
+                return h(
+                  'tr',
+                  null,
+                  h('td', { class: 'mono nowrap', text: str(e.cidr) }),
+                  h('td', { text: str(e.note) || '—' }),
+                  h('td', { class: 'nowrap', text: e.added ? ago(e.added) : '—' }),
+                );
+              }),
+              'None yet: agent-trap hub ignore add <ip|cidr> --note "test box"',
             ),
             h('h2', { class: 'mid-title', text: 'Commands' }),
             h('div', { class: 'cmd' }, h('pre', { text: cmds }), copyBtn),

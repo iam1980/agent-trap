@@ -4,7 +4,16 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadConfig } from '../src/config.js';
 import { startServer, type RunningServer } from '../src/server.js';
-import { addSensor, readSensors, removeSensor } from '../src/hub/sensors.js';
+import {
+  addIgnore,
+  addSensor,
+  ownMatcher,
+  parseCidr,
+  readIgnore,
+  readSensors,
+  removeIgnore,
+  removeSensor,
+} from '../src/hub/sensors.js';
 import { startHub, type RunningHub } from '../src/hub/server.js';
 import { HubStore } from '../src/hub/store.js';
 import { actorLead } from '../src/hub/actors.js';
@@ -328,6 +337,88 @@ describe('hub sensors.json', () => {
     expect(removeSensor(dir, 'a')).toBe(false);
     expect(existsSync(join(dir, 'sensors.json'))).toBe(true);
     expect(JSON.parse(readFileSync(join(dir, 'sensors.json'), 'utf8'))).toEqual({ sensors: [] });
+  });
+});
+
+describe('hub ignore list (your own addresses)', { timeout: 20_000 }, () => {
+  it('parses addresses and networks, refuses junk and huge ranges', () => {
+    expect(parseCidr('203.0.113.7').cidr).toBe('203.0.113.7/32');
+    expect(parseCidr(' 203.0.113.0/24 ').cidr).toBe('203.0.113.0/24');
+    expect(parseCidr('[2001:db8::1]').cidr).toBe('2001:db8::1/128');
+    for (const bad of [
+      '',
+      'x',
+      '203.0.113.7/33',
+      '203.0.113.7/24/1',
+      '1.2.3',
+      '10.0.0.0/7',
+      '::/0',
+      '1.2.3.4/a',
+    ])
+      expect(() => parseCidr(bad), bad).toThrow();
+  });
+
+  it('matches IPv4, IPv6 and IPv4-mapped addresses', () => {
+    const m = ownMatcher([
+      { cidr: '203.0.113.0/24', note: 'office', added: 1 },
+      { cidr: '2001:db8::/48', added: 2 },
+    ]);
+    expect(m('203.0.113.200')?.note).toBe('office');
+    expect(m('::ffff:203.0.113.9')?.note).toBe('office');
+    expect(m('203.0.114.1')).toBeUndefined();
+    expect(m('2001:db8:0:1::5')?.cidr).toBe('2001:db8::/48');
+    expect(m('2001:db9::1')).toBeUndefined();
+    expect(m('')).toBeUndefined();
+    expect(m(null)).toBeUndefined();
+    expect(m('not-an-ip')).toBeUndefined();
+  });
+
+  it('lives in sensors.json next to the sensors, and neither list wipes the other', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'agent-trap-hub-'));
+    addSensor(dir, { name: 'a', url: 'http://localhost:9091', token: 't' });
+    addIgnore(dir, '198.51.100.7', 'test box', 5);
+    addIgnore(dir, '198.51.100.7', 'test box (again)', 6);
+    addSensor(dir, { name: 'b', url: 'http://localhost:9092' });
+    expect(readIgnore(dir)).toEqual([
+      { cidr: '198.51.100.7/32', note: 'test box (again)', added: 6 },
+    ]);
+    expect(readSensors(dir).map((x) => x.name)).toEqual(['a', 'b']);
+    expect(statSync(join(dir, 'sensors.json')).mode & 0o777).toBe(0o600);
+    expect(removeIgnore(dir, '198.51.100.7/32')).toBe(true);
+    expect(removeIgnore(dir, '198.51.100.7')).toBe(false);
+    expect(readSensors(dir)).toHaveLength(2);
+  });
+
+  it('marks your sessions as yours and leaves them out of alerts and the banner', async () => {
+    const a = await trap();
+    const b = await trap();
+    const env = await (await fetch(`${a.base}/.env`, { headers: UA })).text();
+    const key = /AWS_ACCESS_KEY_ID=(\S+)/.exec(env)![1]!;
+    await fetch(`${b.base}/.env?AWS_ACCESS_KEY_ID=${encodeURIComponent(key)}`, {
+      headers: { 'user-agent': 'Mozilla/5.0 (X11; Linux x86_64) agent-run' },
+    });
+    const { get, dir } = await hub([
+      { name: 'alpha', url: a.admin, token: HUB_TOKEN },
+      { name: 'bravo', url: b.admin, token: HUB_TOKEN },
+    ]);
+    type F = { banner: unknown; attention: { type: string }[]; ignore: { cidr: string }[] };
+    // Without the list, the cross-sensor canary is news.
+    await until(async () => (await get<F>('api/fleet')).banner);
+    addIgnore(dir, '127.0.0.1', 'this test');
+    const f = await until(async () => {
+      const x = await get<F>('api/fleet');
+      return x.ignore.length > 0 && x.banner === null && x;
+    });
+    expect(f.attention.map((x) => x.type)).not.toContain('canary');
+    expect(f.ignore[0]!.cidr).toBe('127.0.0.1/32');
+    const list = await get<{ sensor: string; yours?: { cidr: string; note?: string } }[]>(
+      'api/sessions?ip=127.0.0.1&sensor=bravo',
+    );
+    // The sensor filter applies together with the address one.
+    expect(list.every((x) => x.sensor === 'bravo')).toBe(true);
+    expect(list[0]!.yours).toEqual({ cidr: '127.0.0.1/32', note: 'this test' });
+    const actors = await get<{ yours: boolean }[]>('api/actors');
+    expect(actors[0]!.yours).toBe(true);
   });
 });
 

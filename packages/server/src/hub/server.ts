@@ -9,7 +9,15 @@ import { VERSION } from '@agent-trap/core';
 import { createHubHandler } from './api.js';
 import { AlertMonitor } from './alerts.js';
 import { SensorPoller, type PollerOptions } from './poller.js';
-import { hubDir, readSensors, sensorsMtime, type SensorConfig } from './sensors.js';
+import {
+  hubDir,
+  ownMatcher,
+  readIgnore,
+  readSensors,
+  sensorsMtime,
+  type IgnoreEntry,
+  type SensorConfig,
+} from './sensors.js';
 import { HubStore } from './store.js';
 
 export interface HubOptions {
@@ -48,7 +56,16 @@ export async function startHub(opts: HubOptions = {}): Promise<RunningHub> {
   const store = new HubStore(join(dir, 'hub.db'));
   const pollers = new Map<string, { cfg: SensorConfig; poller: SensorPoller }>();
   let sensors: SensorConfig[] = [];
+  let ignore: IgnoreEntry[] = [];
+  let own = ownMatcher([]);
   let mtime = -1;
+  // Conditions are evaluated on a timer too (below), so their history is kept with no console open.
+  const alerts = new AlertMonitor(
+    store,
+    () => sensors,
+    undefined,
+    () => own,
+  );
 
   const reload = async () => {
     const m = sensorsMtime(dir);
@@ -56,6 +73,9 @@ export async function startHub(opts: HubOptions = {}): Promise<RunningHub> {
     mtime = m;
     try {
       sensors = readSensors(dir);
+      ignore = readIgnore(dir);
+      own = ownMatcher(ignore);
+      alerts.invalidate();
     } catch (e) {
       log(`agent-trap hub: cannot read sensors.json: ${(e as Error).message}`);
       return;
@@ -79,11 +99,9 @@ export async function startHub(opts: HubOptions = {}): Promise<RunningHub> {
   const timer = setInterval(() => void reload(), opts.reloadMs ?? 5000);
   timer.unref();
 
-  // Conditions are evaluated on a timer too, so their history is kept with no console open.
-  const monitor = new AlertMonitor(store, () => sensors);
   const alertTimer = setInterval(() => {
     try {
-      monitor.current();
+      alerts.current();
     } catch (e) {
       log(`agent-trap hub: alert check failed: ${(e as Error).message}`);
     }
@@ -94,8 +112,10 @@ export async function startHub(opts: HubOptions = {}): Promise<RunningHub> {
   const handler = createHubHandler({
     store,
     sensors: () => sensors,
+    own: () => own,
+    ignore: () => ignore,
     ...(opts.token ? { token: opts.token } : {}),
-    alerts: monitor,
+    alerts,
     info: {
       dir,
       host,

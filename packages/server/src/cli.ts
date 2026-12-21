@@ -8,7 +8,15 @@ import { loadConfig } from './config.js';
 import { openStorage, resolveSecret, startServer } from './server.js';
 import { resolvePaths } from './paths.js';
 import { SHARED_NOTE, snippet, type SnippetKind } from './snippets.js';
-import { addSensor, hubDir, readSensors, removeSensor } from './hub/sensors.js';
+import {
+  addIgnore,
+  addSensor,
+  hubDir,
+  readIgnore,
+  readSensors,
+  removeIgnore,
+  removeSensor,
+} from './hub/sensors.js';
 import { startHub } from './hub/server.js';
 
 const HELP = `agent-trap — deception kit for AI-agent attackers
@@ -37,6 +45,10 @@ Fleet hub (optional; runs on your own machine and reads your traps' read-only AP
                                           tunnel http://localhost:9091), token its /data/hub-token
   agent-trap hub list                     list sensors
   agent-trap hub remove <name>            remove a sensor (its stored data stays in hub.db)
+  agent-trap hub ignore add <ip|cidr> [--note TEXT]
+                                          mark an address of yours (a test box, your office): its
+                                          sessions show as "yours" and are left out of alerts
+  agent-trap hub ignore [list] | ignore remove <ip|cidr>
   (hub data lives in ~/.agent-trap-hub, or --dir / $AGENT_TRAP_HUB_DIR)
 
 Options:
@@ -97,6 +109,7 @@ async function main(argv: string[]): Promise<number> {
       host: { type: 'string' },
       region: { type: 'string' },
       public: { type: 'string' },
+      note: { type: 'string' },
       help: { type: 'boolean', short: 'h' },
     },
   });
@@ -244,6 +257,7 @@ async function hub(
     token?: string;
     region?: string;
     public?: string;
+    note?: string;
   },
 ): Promise<number> {
   const dir = hubDir(values.dir);
@@ -314,8 +328,38 @@ async function hub(
       console.log(`removed ${args[0]}`);
       return 0;
     }
+    case 'ignore': {
+      // Your own addresses: their sessions are marked "yours" and left out of alerts.
+      const [op, value] = args;
+      if (op === 'add' && value) {
+        const e = addIgnore(dir, value, values.note);
+        console.log(
+          `ignoring ${e.cidr}${e.note ? ` (${e.note})` : ''}: its sessions are marked yours`,
+        );
+        return 0;
+      }
+      if (op === 'remove' && value) {
+        if (!removeIgnore(dir, value)) {
+          console.error(`${value} is not on the list`);
+          return 1;
+        }
+        console.log(`removed ${value}`);
+        return 0;
+      }
+      if (op === 'list' || op === undefined) {
+        const list = readIgnore(dir);
+        if (!list.length)
+          console.log('no addresses of yours (agent-trap hub ignore add <ip|cidr>)');
+        for (const e of list) console.log(`${e.cidr.padEnd(24)} ${e.note ?? ''}`);
+        return 0;
+      }
+      console.error(
+        'usage: agent-trap hub ignore [list | add <ip|cidr> [--note TEXT] | remove <ip|cidr>]',
+      );
+      return 2;
+    }
     default:
-      console.error('usage: agent-trap hub [serve|add|list|remove]');
+      console.error('usage: agent-trap hub [serve|add|list|remove|ignore]');
       return 2;
   }
 }

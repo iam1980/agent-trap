@@ -1821,3 +1821,14 @@ th.num .sort {
   color: #fff;
   background: var(--c-agent);
 }
+.yours-mark {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 7px;
+  border: 1px dashed var(--muted);
+  border-radius: 999px;
+  font: 600 11px var(--mono);
+  color: var(--soft);
+  white-space: nowrap;
+  letter-spacing: 0.02em;
+}

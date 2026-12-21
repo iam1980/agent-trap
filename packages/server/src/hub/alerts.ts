@@ -3,7 +3,7 @@
  * Each has a stable key so the hub can keep a history of when it started and cleared.
  */
 import { actorGroups, actorId, refKey } from './actors.js';
-import type { SensorConfig } from './sensors.js';
+import type { OwnMatcher, SensorConfig } from './sensors.js';
 import type { HubStore } from './store.js';
 
 export interface Condition {
@@ -172,7 +172,12 @@ export function campaignText(c: Campaign): { title: string; body: string } {
 }
 
 /** Every condition that applies now, most important first. */
-export function evaluate(store: HubStore, sensors: SensorConfig[], now: number): Condition[] {
+export function evaluate(
+  store: HubStore,
+  sensors: SensorConfig[],
+  now: number,
+  own: OwnMatcher = () => undefined,
+): Condition[] {
   const out: Condition[] = [];
   const day = now - 86_400_000;
   const links = store.links();
@@ -194,6 +199,8 @@ export function evaluate(store: HubStore, sensors: SensorConfig[], now: number):
     if (!d.crossSensor || !d.issuedOn || !e.session) continue;
     const issuer = store.getSession(d.issuedOn.sensor, d.issuedOn.id);
     const user = store.getSession(e.sensor, e.session);
+    // Your own tests reusing what the trap gave them are not news.
+    if (own(user?.ip) || own(issuer?.ip)) continue;
     const issuedAt = d.issuedAt || issuer?.createdAt;
     const newAddr = issuer && user && issuer.ip !== user.ip;
     const actor = actorFor(e.sensor, e.session);
@@ -220,7 +227,7 @@ export function evaluate(store: HubStore, sensors: SensorConfig[], now: number):
   }
 
   // 2. Scanner campaigns across sensors (sessions active in the last 24 h).
-  for (const c of findCampaigns(store.recentSessionPaths(day))) {
+  for (const c of findCampaigns(store.recentSessionPaths(day).filter((s) => !own(s.ip)))) {
     const t = campaignText(c);
     out.push({
       key: `campaign:${c.key}`,
@@ -305,11 +312,12 @@ export class AlertMonitor {
     private readonly store: HubStore,
     private readonly sensors: () => SensorConfig[],
     private readonly everyMs = 30_000,
+    private readonly own: () => OwnMatcher = () => () => undefined,
   ) {}
 
   current(now = Date.now()): Condition[] {
     if (this.cache && now - this.cache.at < this.everyMs) return this.cache.list;
-    const list = evaluate(this.store, this.sensors(), now);
+    const list = evaluate(this.store, this.sensors(), now, this.own());
     this.store.syncAlerts(list, now);
     this.cache = { at: now, list };
     return list;

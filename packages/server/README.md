@@ -68,6 +68,10 @@ npx agent-trap hub add zurich http://localhost:9091 --token=<its /data/hub-token
 npx agent-trap hub    # http://127.0.0.1:9000
 ```
 
+Testing your own traps (an agent you run, a scanner from your office)? List those addresses with
+`npx agent-trap hub ignore add 203.0.113.7 --note "test box"`: their sessions are marked **yours**
+and left out of alerts, so your tests never look like attacks.
+
 ![Fleet hub over four live traps: four of four online, disk free and days left per sensor, requests over 48 hours, who visited in the last 24 hours, tokens burned, and "needs your eyes" cards for addresses and networks that hit every sensor](https://raw.githubusercontent.com/iam1980/agent-trap/main/docs/screenshots/hub-fleet.png)
 
 ![Fleet hub live feed: every request and new visitor across the sensors as it happens, with an inspector showing the session, the request and whether the client was seen on the other sensors](https://raw.githubusercontent.com/iam1980/agent-trap/main/docs/screenshots/hub-live.png)
@@ -421,6 +425,7 @@ npx agent-trap canary check 'AKIA...'            # which session was given this 
 npx agent-trap sessions --min-score 70
 npx agent-trap hub add zurich http://localhost:9091 --token=<hub token>   # optional fleet hub
 npx agent-trap hub                               # serve it on http://127.0.0.1:9000
+npx agent-trap hub ignore add 203.0.113.7 --note "test box"   # your own addresses: marked yours
 ```
 
 See [deploy/README.md](https://github.com/iam1980/agent-trap/blob/main/deploy/README.md) for wiring it into a reverse proxy.
