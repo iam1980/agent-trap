@@ -435,4 +435,56 @@ describe('hub console rendering of attacker-controlled data', () => {
       '—',
     ]);
   });
+
+  it('sessions: sortable headers, who chips and search, kept in the address', async () => {
+    document.documentElement.innerHTML = html
+      .replace(/<script src="hub.js"><\/script>/, '')
+      .replace(/<link[^>]*>/, '');
+    location.hash = '#/sensor/alpha?sort=constructor&who=__proto__';
+    const asked: string[] = [];
+    globalThis.fetch = (async (input: string) => {
+      const path = String(input);
+      if (/after=/.test(path)) return new Promise(() => undefined);
+      if (path.startsWith('api/sessions?')) asked.push(path);
+      const data = path.startsWith('api/sessions?')
+        ? { sessions: [session], total: 4210 }
+        : body(path);
+      return new Response(JSON.stringify(data), {
+        headers: { 'content-type': 'application/json' },
+      });
+    }) as typeof fetch;
+    new Function(js)();
+    await tick();
+    // Hostile values in the address fall back to the defaults.
+    expect(asked.at(-1)).toContain('sort=last&dir=desc');
+    expect(asked.at(-1)).not.toContain('category=');
+    expect(document.querySelector('.page-head .sub')!.textContent).toContain(
+      '1 of 4,210 sessions (newest first)',
+    );
+    const header = (name: string) =>
+      Array.from(document.querySelectorAll('th .sort')).find((b) =>
+        b.textContent!.startsWith(name),
+      ) as HTMLButtonElement;
+    header('Tokens').click();
+    await tick();
+    expect(asked.at(-1)).toContain('sort=tokens&dir=desc');
+    expect(header('Tokens').closest('th')!.getAttribute('aria-sort')).toBe('descending');
+    header('Tokens').click();
+    await tick();
+    expect(asked.at(-1)).toContain('sort=tokens&dir=asc');
+    (
+      Array.from(document.querySelectorAll('.chips-row .chip')).find(
+        (b) => b.textContent === 'SCANNER',
+      ) as HTMLButtonElement
+    ).click();
+    await tick();
+    expect(asked.at(-1)).toContain('category=scanner');
+    const q = document.querySelector('.filter-q') as HTMLInputElement;
+    q.value = 'tencent';
+    q.dispatchEvent(new Event('input'));
+    await new Promise((r) => setTimeout(r, 300));
+    await tick();
+    expect(asked.at(-1)).toContain('q=tencent');
+    expect(location.hash).toBe('#/sensor/alpha?sort=tokens&dir=asc&who=scanner&q=tencent');
+  });
 });

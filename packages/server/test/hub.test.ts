@@ -390,4 +390,77 @@ describe('hub probe labels', () => {
     expect(store.syncProgress('c', t0)).toEqual({ active: false });
     store.close();
   });
+
+  it('sorts and filters sessions in the database', () => {
+    const store = new HubStore(':memory:');
+    const put = (
+      id: string,
+      o: {
+        ip: string;
+        ua: string;
+        score: number;
+        req: number;
+        tokens: number;
+        cat: string;
+        seen: number;
+      },
+    ) =>
+      store.putSession({
+        sensor: 'a',
+        id,
+        summary: { id, ip: o.ip, userAgent: o.ua, score: o.score, requestCount: o.req, tool: null },
+        category: o.cat,
+        ip: o.ip,
+        createdAt: o.seen,
+        lastSeen: o.seen,
+        tokens: o.tokens,
+        reqNext: 0,
+        canaryReuse: 0,
+      });
+    put('s1', {
+      ip: '43.134.1.1',
+      ua: 'iPhone OS 13_2_3',
+      score: 60,
+      req: 7,
+      tokens: 3400,
+      cat: 'crawler',
+      seen: 3,
+    });
+    put('s2', {
+      ip: '10.0.0.2',
+      ua: 'Nuclei',
+      score: 20,
+      req: 900,
+      tokens: 9,
+      cat: 'scanner',
+      seen: 1,
+    });
+    put('s3', {
+      ip: '10.0.0.3',
+      ua: '100%_real browser',
+      score: 5,
+      req: 2,
+      tokens: 20000,
+      cat: 'human',
+      seen: 2,
+    });
+    const ids = (q: Parameters<HubStore['listSessions']>[0]) =>
+      store.listSessions(q).map((x) => x.id);
+    expect(ids({})).toEqual(['s1', 's3', 's2']); // newest first
+    expect(ids({ sort: 'tokens' })).toEqual(['s3', 's1', 's2']);
+    expect(ids({ sort: 'requests', dir: 'asc' })).toEqual(['s3', 's1', 's2']);
+    expect(ids({ sort: 'score' })).toEqual(['s1', 's2', 's3']);
+    expect(ids({ sort: 'ip', dir: 'asc' })).toEqual(['s2', 's3', 's1']);
+    expect(ids({ category: 'scanner' })).toEqual(['s2']);
+    expect(ids({ q: 'iphone' })).toEqual(['s1']);
+    expect(ids({ q: '10.0.0' })).toEqual(['s3', 's2']);
+    // The user's % and _ match themselves, not "anything".
+    expect(ids({ q: '%_' })).toEqual(['s3']);
+    expect(ids({ q: '%' })).toEqual(['s3']);
+    expect(store.countSessions({ q: '10.0.0' })).toBe(2);
+    // Unknown or inherited sort names fall back to newest first; nothing reaches the SQL.
+    for (const sort of ['constructor', '__proto__', 'toString', 'last_seen; DROP TABLE sessions'])
+      expect(ids({ sort })).toEqual(['s1', 's3', 's2']);
+    store.close();
+  });
 });

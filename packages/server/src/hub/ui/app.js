@@ -231,7 +231,7 @@
     return h('span', { class: 'badge ' + l, text: score != null ? str(score) : l });
   }
 
-  function table(cols, rows, empty, cls) {
+  function table(cols, rows, empty, cls, sort) {
     var tbody = h('tbody');
     if (!rows.length)
       tbody.appendChild(
@@ -253,7 +253,33 @@
             'tr',
             null,
             cols.map(function (c) {
-              return h('th', { scope: 'col', class: c[1] || null, text: c[0] });
+              if (!sort || !c[2]) return h('th', { scope: 'col', class: c[1] || null, text: c[0] });
+              var on = sort.key === c[2];
+              return h(
+                'th',
+                {
+                  scope: 'col',
+                  class: c[1] || null,
+                  'aria-sort': on ? (sort.dir === 'asc' ? 'ascending' : 'descending') : 'none',
+                },
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    class: 'sort' + (on ? ' on' : ''),
+                    title: 'Sort by ' + c[0].toLowerCase(),
+                    onclick: function () {
+                      sort.onSort(c[2]);
+                    },
+                  },
+                  c[0],
+                  h('span', {
+                    class: 'arrow',
+                    'aria-hidden': 'true',
+                    text: on ? (sort.dir === 'asc' ? '↑' : '↓') : '↕',
+                  }),
+                ),
+              );
             }),
           ),
         ),
@@ -1796,69 +1822,223 @@
   }
   function sessionCols(withSensor) {
     return [
-      ['Last seen'],
-      withSensor ? ['Sensor'] : null,
-      ['Who'],
-      ['AI score'],
-      ['Client'],
-      ['Requests', 'num'],
-      ['Tokens', 'num'],
-      ['User-Agent'],
+      ['Last seen', null, 'last'],
+      withSensor ? ['Sensor', null, 'sensor'] : null,
+      ['Who', null, 'who'],
+      ['AI score', null, 'score'],
+      ['Client', null, 'ip'],
+      ['Requests', 'num', 'requests'],
+      ['Tokens', 'num', 'tokens'],
+      ['User-Agent', null, 'ua'],
     ].filter(Boolean);
+  }
+
+  // Sort keys the hub accepts, and the direction a first click sorts in.
+  var SORT_FIRST = {
+    last: 'desc',
+    first: 'desc',
+    sensor: 'asc',
+    who: 'asc',
+    score: 'desc',
+    ip: 'asc',
+    requests: 'desc',
+    tokens: 'desc',
+    ua: 'asc',
+  };
+  var SORT_NAME = {
+    last: 'last seen',
+    first: 'first seen',
+    sensor: 'sensor',
+    who: 'category',
+    score: 'AI score',
+    ip: 'address',
+    requests: 'requests',
+    tokens: 'tokens',
+    ua: 'user agent',
+  };
+  var WHO_CHIPS = [
+    ['', 'ALL'],
+    ['ai-agent', 'AI AGENT'],
+    ['scanner', 'SCANNER'],
+    ['human', 'HUMAN'],
+    ['crawler', 'CRAWLER'],
+    ['unclassified', 'UNCLASSIFIED'],
+  ];
+
+  function hashParams() {
+    var i = location.hash.indexOf('?');
+    return new URLSearchParams(i < 0 ? '' : location.hash.slice(i + 1));
   }
 
   function sessionsView(gen, filter) {
     var isSensor = filter && filter.sensor;
-    var q = isSensor
-      ? 'sensor=' + encodeURIComponent(filter.sensor)
-      : filter && filter.category
-        ? 'category=' + encodeURIComponent(filter.category)
-        : '';
-    Promise.all([loadFleet(), api('api/sessions?limit=300&' + q)])
-      .then(function (r) {
+    var pathWho = (!isSensor && filter && filter.category) || '';
+    var base = location.hash.split('?')[0] || '#/';
+    var params = hashParams();
+    var wantSort = params.get('sort');
+    var wantWho = params.get('who');
+    var st = {
+      sort:
+        wantSort && Object.prototype.hasOwnProperty.call(SORT_FIRST, wantSort) ? wantSort : 'last',
+      dir: params.get('dir') === 'asc' ? 'asc' : params.get('dir') === 'desc' ? 'desc' : null,
+      who:
+        wantWho === 'all'
+          ? ''
+          : wantWho && Object.prototype.hasOwnProperty.call(CAT, wantWho)
+            ? wantWho
+            : pathWho,
+      q: (params.get('q') || '').slice(0, 100),
+    };
+    if (!st.dir) st.dir = SORT_FIRST[st.sort];
+    var seq = 0;
+    var sub = h('span');
+    var chips = h('div', { class: 'chips-row', role: 'group', 'aria-label': 'Who' });
+    var box = h('div');
+    var search = h('input', {
+      type: 'search',
+      class: 'filter-q',
+      placeholder: 'IP, user agent, tool…',
+      'aria-label': 'Filter sessions by IP, user agent, tool or sensor',
+      maxlength: 100,
+      spellcheck: 'false',
+      autocomplete: 'off',
+    });
+    search.value = st.q;
+    var typing;
+    search.addEventListener('input', function () {
+      clearTimeout(typing);
+      typing = setTimeout(function () {
+        st.q = search.value.trim().slice(0, 100);
+        reload();
+      }, 250);
+    });
+    var sensorInfo = null;
+    var sensorIdx = -1;
+
+    // Keep the view in the address (reload and back keep it) without re-rendering the page.
+    function remember() {
+      var p = new URLSearchParams();
+      if (st.sort !== 'last') p.set('sort', st.sort);
+      if (st.dir !== SORT_FIRST[st.sort]) p.set('dir', st.dir);
+      if (st.who !== pathWho) p.set('who', st.who || 'all');
+      if (st.q) p.set('q', st.q);
+      var qs = p.toString();
+      history.replaceState(null, '', base + (qs ? '?' + qs : ''));
+    }
+
+    function drawChips() {
+      fill(
+        chips,
+        WHO_CHIPS.map(function (c) {
+          return h('button', {
+            type: 'button',
+            class: 'chip' + (st.who === c[0] ? ' on' : ''),
+            'aria-pressed': st.who === c[0] ? 'true' : 'false',
+            text: c[1],
+            onclick: function () {
+              st.who = c[0];
+              drawChips();
+              reload();
+            },
+          });
+        }),
+      );
+    }
+
+    function reload() {
+      remember();
+      var mine = ++seq;
+      var q = ['limit=300', 'total=1', 'sort=' + st.sort, 'dir=' + st.dir];
+      if (isSensor) q.push('sensor=' + encodeURIComponent(filter.sensor));
+      if (st.who) q.push('category=' + encodeURIComponent(st.who));
+      if (st.q) q.push('q=' + encodeURIComponent(st.q));
+      return api('api/sessions?' + q.join('&')).then(function (r) {
+        if (gen !== state.gen || mine !== seq) return;
+        var rows = Array.isArray(r) ? r : Array.isArray(r && r.sessions) ? r.sessions : [];
+        var total = r && typeof r.total === 'number' ? r.total : rows.length;
+        var order =
+          'by ' + SORT_NAME[st.sort] + (st.dir === 'asc' ? ', lowest first' : ', highest first');
+        if (st.sort === 'last') order = 'newest first';
+        if (st.dir === 'asc' && st.sort === 'last') order = 'oldest first';
+        if (/^(sensor|who|ip|ua)$/.test(st.sort))
+          order = 'by ' + SORT_NAME[st.sort] + (st.dir === 'asc' ? ', A–Z' : ', Z–A');
+        var count =
+          (rows.length < total
+            ? rows.length.toLocaleString() + ' of ' + total.toLocaleString() + ' sessions'
+            : plural(total, 'session', 'sessions')) +
+          (st.who || st.q ? ' matching' : '') +
+          ' (' +
+          order +
+          ')';
+        fill(
+          sub,
+          isSensor && sensorInfo
+            ? [
+                publicLinks(sensorInfo),
+                publicLinks(sensorInfo).length ? ' · dashboard ' : '',
+                str(sensorInfo.url) + (sensorInfo.region ? ' · ' + sensorInfo.region : '') + ' · ',
+              ]
+            : null,
+          count,
+        );
+        fill(
+          box,
+          table(
+            sessionCols(!isSensor),
+            sessionRows(rows, !isSensor),
+            st.who || st.q ? 'No sessions match.' : 'No sessions yet.',
+            null,
+            {
+              key: st.sort,
+              dir: st.dir,
+              onSort: function (key) {
+                if (key === st.sort) st.dir = st.dir === 'asc' ? 'desc' : 'asc';
+                else {
+                  st.sort = key;
+                  st.dir = SORT_FIRST[key];
+                }
+                reload();
+              },
+            },
+          ),
+        );
+      });
+    }
+
+    loadFleet()
+      .then(function (f) {
         if (gen !== state.gen) return;
-        var f = r[0],
-          rows = r[1];
-        var idx = -1;
-        var s = null;
         f.sensors.forEach(function (x, i) {
           if (isSensor && x.name === filter.sensor) {
-            s = x;
-            idx = i;
+            sensorInfo = x;
+            sensorIdx = i;
           }
         });
         var title = isSensor
           ? str(filter.sensor)
-          : filter && filter.category
-            ? CAT[catClass(filter.category)] + 's'
+          : pathWho
+            ? CAT[catClass(pathWho)] + 's'
             : 'All sessions';
-        setMain(
-          h(
-            'div',
-            { class: 'page' },
+        drawChips();
+        return reload().then(function () {
+          if (gen !== state.gen) return;
+          setMain(
             h(
               'div',
-              { class: 'page-main' },
-              pageHead(
-                title,
-                isSensor && s
-                  ? [
-                      publicLinks(s),
-                      publicLinks(s).length ? ' · dashboard ' : '',
-                      str(s.url) +
-                        (s.region ? ' · ' + s.region : '') +
-                        ' · ' +
-                        plural(rows.length, 'session', 'sessions') +
-                        ' (newest first)',
-                    ]
-                  : plural(rows.length, 'session', 'sessions') + ' (newest first)',
-                h('a', { href: '#/', text: '← Fleet' }),
+              { class: 'page' },
+              h(
+                'div',
+                { class: 'page-main' },
+                pageHead(title, sub, h('a', { href: '#/', text: '← Fleet' })),
+                h('div', { class: 'filter-bar' }, chips, search),
+                box,
               ),
-              table(sessionCols(!isSensor), sessionRows(rows, !isSensor), 'No sessions yet.'),
+              sensorInfo
+                ? h('aside', { class: 'page-side single' }, instrument(sensorInfo, sensorIdx))
+                : null,
             ),
-            s ? h('aside', { class: 'page-side single' }, instrument(s, idx)) : null,
-          ),
-        );
+          );
+        });
       })
       .catch(fail);
   }
@@ -2835,6 +3015,7 @@
   function route() {
     return location.hash
       .replace(/^#\/?/, '')
+      .split('?')[0]
       .split('/')
       .map(function (p) {
         try {

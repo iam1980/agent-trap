@@ -7,7 +7,7 @@ import { HUB_ASSETS } from './ui/assets.generated.js';
 import { actorGroups, actorId, refKey } from './actors.js';
 import { AlertMonitor, compareVersions, newestVersion, SILENT_MS } from './alerts.js';
 import type { SensorConfig } from './sensors.js';
-import type { HubStore, StoredSession } from './store.js';
+import { SESSION_SORT, type HubStore, type StoredSession } from './store.js';
 
 export { actorGroups } from './actors.js';
 
@@ -295,12 +295,22 @@ export function createHubHandler(opts: HubApiOptions) {
       if (ip) return respond(200, store.sessionsByIp(ip.slice(0, 64)).map(sessionOut));
       const sensor = url.searchParams.get('sensor') ?? undefined;
       const category = url.searchParams.get('category') ?? undefined;
-      const list = store.listSessions({
+      const q = url.searchParams.get('q') ?? undefined;
+      const sort = url.searchParams.get('sort') ?? undefined;
+      const query = {
         ...(sensor ? { sensor } : {}),
         ...(category ? { category } : {}),
-        limit: Math.max(1, num('limit', 100, 1000)),
-      });
-      return respond(200, list.map(sessionOut));
+        ...(q ? { q } : {}),
+        ...(sort && Object.hasOwn(SESSION_SORT, sort) ? { sort } : {}),
+        dir: url.searchParams.get('dir') === 'asc' ? ('asc' as const) : ('desc' as const),
+      };
+      const list = store
+        .listSessions({ ...query, limit: Math.max(1, num('limit', 100, 1000)) })
+        .map(sessionOut);
+      // The console asks for the total so it can say "300 of 4,210".
+      if (url.searchParams.get('total') === '1')
+        return respond(200, { sessions: list, total: store.countSessions(query) });
+      return respond(200, list);
     }
     const m = /^\/api\/sessions\/([A-Za-z0-9._-]{1,40})\/([\w-]{1,64})$/.exec(path);
     if (m) {

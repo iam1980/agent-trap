@@ -292,6 +292,57 @@ export interface SyncProgress {
   finishedAt?: number;
 }
 
+export interface SessionQuery {
+  sensor?: string;
+  category?: string;
+  /** Matches IP, user agent, tool, sensor or session id (case-insensitive substring). */
+  q?: string;
+  sort?: string;
+  dir?: 'asc' | 'desc';
+  limit?: number;
+}
+
+/** Sortable columns. Fixed SQL only: the requested name is a key, never spliced in. */
+export const SESSION_SORT: Record<string, string> = {
+  last: 'last_seen',
+  first: 'created_at',
+  sensor: 'sensor',
+  who: 'category',
+  score: "CAST(json_extract(summary, '$.score') AS REAL)",
+  ip: 'ip',
+  requests: "CAST(json_extract(summary, '$.requestCount') AS INTEGER)",
+  tokens: 'tokens',
+  ua: "json_extract(summary, '$.userAgent')",
+};
+
+function sessionFilter(opts: SessionQuery) {
+  const where: string[] = [];
+  const args: (string | number)[] = [];
+  if (opts.sensor) {
+    where.push('sensor = ?');
+    args.push(opts.sensor);
+  }
+  if (opts.category) {
+    where.push('category = ?');
+    args.push(opts.category);
+  }
+  const q = opts.q?.trim().slice(0, 100);
+  if (q) {
+    // Substring match; the user's % and _ are literal.
+    const like = `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+    const fields = [
+      'ip',
+      "json_extract(summary, '$.userAgent')",
+      "json_extract(summary, '$.tool')",
+      'sensor',
+      'id',
+    ];
+    where.push(`(${fields.map((f) => `${f} LIKE ? ESCAPE '\\'`).join(' OR ')})`);
+    args.push(...fields.map(() => like));
+  }
+  return { where: where.length ? `WHERE ${where.join(' AND ')}` : '', args };
+}
+
 export class HubStore {
   readonly db: DatabaseSync;
   private readonly st: Record<string, StatementSync>;
@@ -515,24 +566,22 @@ export class HubStore {
     );
   }
 
-  listSessions(opts: { sensor?: string; category?: string; limit?: number } = {}): StoredSession[] {
-    const where: string[] = [];
-    const args: (string | number)[] = [];
-    if (opts.sensor) {
-      where.push('sensor = ?');
-      args.push(opts.sensor);
-    }
-    if (opts.category) {
-      where.push('category = ?');
-      args.push(opts.category);
-    }
+  listSessions(opts: SessionQuery = {}): StoredSession[] {
+    const { where, args } = sessionFilter(opts);
+    const col =
+      opts.sort && Object.hasOwn(SESSION_SORT, opts.sort) ? SESSION_SORT[opts.sort]! : 'last_seen';
+    const dir = opts.dir === 'asc' ? 'ASC' : 'DESC';
     const limit = Math.min(Math.max(1, Math.floor(opts.limit ?? 100)), 1000);
     const rows = this.db
-      .prepare(
-        `SELECT * FROM sessions ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY last_seen DESC LIMIT ?`,
-      )
+      .prepare(`SELECT * FROM sessions ${where} ORDER BY ${col} ${dir}, last_seen DESC LIMIT ?`)
       .all(...args, limit) as Row[];
     return rows.map(toSession);
+  }
+
+  countSessions(opts: SessionQuery = {}): number {
+    const { where, args } = sessionFilter(opts);
+    const r = this.db.prepare(`SELECT COUNT(*) AS n FROM sessions ${where}`).get(...args) as Row;
+    return Number(r.n);
   }
 
   addRequests(sensor: string, session: string, from: number, reqs: { ts: number }[]): void {
