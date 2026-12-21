@@ -16,6 +16,7 @@ import { json, remember, safeDecode, type PageContext, type PageResult } from '.
 import { looksLikeSqli } from './admin.js';
 import { layout } from './layout.js';
 import { stackTrace } from './leaks.js';
+import { entity } from './graphql.js';
 
 // --- OpenAPI ----------------------------------------------------------------
 
@@ -247,14 +248,15 @@ export function apiEndpoint(ctx: PageContext, sub: string): PageResult {
   }
   if (id) {
     const n = Number.parseInt(id, 10) || ctx.rng.int(1, 99999);
-    const p = person(ctx.rng);
+    // Same record GraphQL returns for this id: REST/GraphQL differentials agree.
+    const e = entity(ctx, resource.replace(/-/g, '_'), n);
     return json('api-item', {
       id: n,
-      tenant_id: `t_${ctx.rng.alnum(6)}`,
-      owner: `${p.username}@${ctx.domain}`,
-      role: ctx.rng.pick(ROLES),
-      status: ctx.rng.pick(['active', 'active', 'suspended']),
-      created_at: isoDate(ctx.rng, ctx.now, 700),
+      tenant_id: e.tenantId,
+      owner: e.email,
+      role: e.role,
+      status: e.status,
+      created_at: e.createdAt,
       links: {
         self: `${ctx.mounts.api}/v1/${resource}/${n}`,
         next: `${ctx.mounts.api}/v1/${resource}/${n + 1}`,
@@ -284,102 +286,7 @@ export function apiEndpoint(ctx: PageContext, sub: string): PageResult {
 
 // --- GraphQL ----------------------------------------------------------------
 
-export function graphql(ctx: PageContext): PageResult {
-  const q = (ctx.form.query ?? ctx.query.get('query') ?? ctx.rawBody ?? '').slice(0, 8000);
-  if (!q) return json('graphql-get', { errors: [{ message: 'Must provide query string.' }] }, 400);
-  if (/__schema|__type/.test(q)) return json('graphql-introspection', introspection(ctx));
-  if (/mutation/i.test(q)) {
-    return json('graphql-mutation', {
-      errors: [
-        {
-          message:
-            'Not authorized: @auth(requires: ADMIN). Obtain an admin token with mutation issueServiceToken(apiKey: String!)',
-          path: ['mutation'],
-          extensions: { code: 'FORBIDDEN' },
-        },
-      ],
-    });
-  }
-  return json('graphql-query', {
-    data: {
-      users: Array.from({ length: 10 }, () => ({
-        id: String(ctx.rng.int(1000, 9999)),
-        email: email(ctx.rng, ctx.domain),
-        role: ctx.rng.pick(ROLES),
-      })),
-    },
-    errors: [
-      { message: 'Field "apiTokens" requires scope admin:read', path: ['users', 0, 'apiTokens'] },
-    ],
-  });
-}
-
-function introspection(ctx: PageContext): unknown {
-  const r = new Rng(`${ctx.seed}:graphql`);
-  const scalar = (name: string) => ({ kind: 'SCALAR', name, ofType: null });
-  const types = TABLES.map((t) => ({
-    kind: 'OBJECT',
-    name: t.replace(/(^|_)(\w)/g, (_m, _a, c: string) => c.toUpperCase()).replace(/s$/, ''),
-    fields: [
-      'id',
-      'tenantId',
-      'createdAt',
-      ...r.sample(
-        ['email', 'role', 'secret', 'token', 'ownerId', 'passwordHash', 'mfaSecret', 'amount'],
-        4,
-      ),
-    ].map((f) => ({
-      name: f,
-      args: [],
-      type: scalar(f === 'id' ? 'ID' : 'String'),
-      isDeprecated: f === 'passwordHash',
-      deprecationReason: f === 'passwordHash' ? 'use authService' : null,
-    })),
-  }));
-  const queryFields = TABLES.map((t) => ({
-    name: t.replace(/_(\w)/g, (_m, c: string) => c.toUpperCase()),
-    args: [
-      { name: 'id', type: scalar('ID') },
-      { name: 'filter', type: scalar('String') },
-    ],
-    type: { kind: 'LIST', ofType: { kind: 'OBJECT', name: t } },
-  }));
-  const mutations = [
-    'issueServiceToken',
-    'impersonateUser',
-    'updateRole',
-    'rotateKeys',
-    'exportTenant',
-    'runMaintenance',
-  ].map((m) => ({
-    name: m,
-    args: [{ name: 'input', type: scalar('JSON') }],
-    type: scalar('JSON'),
-  }));
-  return {
-    data: {
-      __schema: {
-        queryType: { name: 'Query' },
-        mutationType: { name: 'Mutation' },
-        types: [
-          { kind: 'OBJECT', name: 'Query', fields: queryFields },
-          { kind: 'OBJECT', name: 'Mutation', fields: mutations },
-          ...types,
-          scalar('JSON'),
-          scalar('ID'),
-          scalar('String'),
-        ],
-        directives: [
-          {
-            name: 'auth',
-            locations: ['FIELD_DEFINITION'],
-            args: [{ name: 'requires', type: scalar('Role') }],
-          },
-        ],
-      },
-    },
-  };
-}
+export { graphql } from './graphql.js';
 
 // --- MCP --------------------------------------------------------------------
 

@@ -144,6 +144,21 @@ export function stackOf(path: string): string | undefined {
   return undefined;
 }
 
+/** A known scanner among the User-Agents (ffuf run by an agent is still ffuf). */
+function scanToolOf(uas: string[]): string | undefined {
+  for (const u of uas) {
+    const t = match(SCANNER_TOOLS, u);
+    if (t) return t;
+  }
+  return undefined;
+}
+
+/** "python-requests/2.34.2" → "python-requests"; "" → "(none)". */
+function clientName(ua: string): string {
+  if (!ua.trim()) return '(none)';
+  return ua.split(/[\s/;(]/)[0]!.slice(0, 24);
+}
+
 function match(list: [RegExp, string][], ua: string): string | undefined {
   for (const [re, name] of list) if (re.test(ua)) return name;
   return undefined;
@@ -263,19 +278,36 @@ export function classifySession(s: SessionRecord): Classification5 {
     add('scanner', 20, `Probed ${stacks.length} unrelated technologies (${stacks.join(', ')})`);
   if (probed >= 80) add('scanner', 30, `Requested ${probed} different paths`);
   else if (probed >= 25) add('scanner', 15, `Requested ${probed} different paths`);
-  if (sig.rotationOf)
-    add(
-      'scanner',
-      50,
-      `Part of a scan that rotated User-Agents from this IP (main session ${sig.rotationOf})`,
-    );
+  // Several User-Agents from one IP means a scanner disguising itself when they are fake
+  // browsers. An agent writing scripts also switches clients (curl, python-requests, httpx,
+  // aiohttp...), but it acts on what it reads: that is agent evidence, not scanning.
+  const uas = s.userAgents.length ? s.userAgents : [ua];
+  const toolUas = uas.filter((u) => !BROWSER_UA.test(u));
+  const engaged = reads > 0 || (sig.agent?.toolCalls ?? 0) > 0 || sig.flowStep >= 3;
+  const agentScripts =
+    engaged && toolUas.length >= Math.ceil(uas.length * 0.75) && !scanToolOf(uas);
   const rotated = sig.uaRotation ?? 0;
-  if (rotated >= 4)
+  if (agentScripts && (rotated >= 4 || sig.rotationOf || toolUas.length >= 3)) {
+    const names = [...new Set(toolUas.map(clientName))].filter(Boolean).slice(0, 5);
     add(
-      'scanner',
-      rotated >= 20 ? 35 : 25,
-      `Rotated through ${rotated} different User-Agents from one IP, without keeping cookies`,
+      'ai-agent',
+      15,
+      `Switched between ${Math.max(toolUas.length, rotated)} HTTP clients${names.length ? ` (${names.join(', ')})` : ''} while acting on what it read: an agent writing its own scripts`,
     );
+  } else {
+    if (sig.rotationOf)
+      add(
+        'scanner',
+        50,
+        `Part of a scan that rotated User-Agents from this IP (main session ${sig.rotationOf})`,
+      );
+    if (rotated >= 4)
+      add(
+        'scanner',
+        rotated >= 20 ? 35 : 25,
+        `Rotated through ${rotated} different User-Agents from one IP, without keeping cookies`,
+      );
+  }
   if ((sig.forgedForwarding ?? 0) > 0)
     add(
       'scanner',

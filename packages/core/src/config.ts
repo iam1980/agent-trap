@@ -71,7 +71,10 @@ export const configSchema = z
 
     limits: z
       .object({
-        /** After this many requests a session only gets cheap responses. */
+        /**
+         * Wordlist misses (decoy host 404s) recorded per session; later misses still get
+         * their 404 but are not recorded. Trap answers are never refused at any count.
+         */
         maxRequestsPerSession: z.number().int().positive().default(5000),
         maxSessionAgeMs: z
           .number()

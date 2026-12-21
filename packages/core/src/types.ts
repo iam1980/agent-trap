@@ -123,6 +123,12 @@ export interface SessionSignals {
   linkedSessions: string[];
   /** Vendor security questionnaire progress. */
   vendor?: VendorProgress;
+  /** Pauses of 1.5 s or more before a request: an estimate of the model turns it took. */
+  turns?: number;
+  /** Characters a model probably read: per turn, responses up to READ_CAP_CHARS. */
+  charsRead?: number;
+  /** Characters served in the current turn so far (internal to charsRead). */
+  burstChars?: number;
   /** Response body characters served (≈ tokens × 4): what the visitor had to read. */
   charsServed?: number;
   /** What the client said about itself: MCP client, declared model and harness, LLM API use. */
@@ -232,6 +238,10 @@ export interface SessionSummary {
   tool?: string;
   /** Estimated tokens the visitor was made to read (characters served / 4). */
   tokens?: number;
+  /** Of those, tokens a model probably read (see SessionSignals.charsRead). */
+  tokensRead?: number;
+  /** Estimated model turns (pauses before requests). */
+  turns?: number;
 }
 
 /** A session as the change feed reports it: its summary plus the store revision of its last write. */

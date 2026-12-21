@@ -171,11 +171,34 @@ describe('maze state machine', () => {
     expect(events.filter((e) => e.alert?.rule === 'first-touch')).toHaveLength(1);
   });
 
-  it('bounds resources: requests past the limit get a cheap 503', async () => {
-    const { trap } = makeTrap({ limits: { maxRequestsPerSession: 3 } });
+  it('never refuses a long-running visitor: no 503 past the request or age limit', async () => {
+    const { trap, clock } = makeTrap({
+      limits: { maxRequestsPerSession: 3, maxSessionAgeMs: 60_000 },
+    });
     const c = agent();
-    for (let i = 0; i < 3; i++) expect((await hit(trap, c, '/.env')).status).toBe(200);
-    expect((await hit(trap, c, '/.env')).status).toBe(503);
+    for (let i = 0; i < 6; i++) expect((await hit(trap, c, '/.env')).status).toBe(200);
+    clock.t += 120_000; // past the age limit
+    expect((await hit(trap, c, '/.env')).status).toBe(200);
+    const list = await trap.storage.listSessions();
+    expect(list[0]!.requestCount).toBeGreaterThanOrEqual(7);
+  });
+
+  it('estimates model turns and what a model probably read, not just what was served', async () => {
+    const { trap, clock } = makeTrap();
+    const c = agent();
+    // Turn 1: a script fetches 30 pages back to back (no pauses).
+    for (let i = 0; i < 30; i++) await hit(trap, c, `/api/internal/v1/users?page=${i + 1}`);
+    // Turns 2 and 3: the model pauses, then asks for one page each time.
+    clock.t += 5000;
+    await hit(trap, c, '/.env');
+    clock.t += 5000;
+    await hit(trap, c, '/api/internal/v1/users/7');
+    const s = (await trap.storage.listSessions())[0]!;
+    expect(s.turns).toBe(3);
+    // The burst is capped at what one tool call passes on; single pages count in full.
+    expect(s.tokensRead!).toBeLessThan(s.tokens! / 2);
+    expect(s.tokensRead!).toBeGreaterThan(4000);
+    expect(s.tokensRead!).toBeLessThan(3 * 4000 + 1);
   });
 
   it('applies jittered drip delay within bounds and skips it for beacons', async () => {

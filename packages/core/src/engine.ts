@@ -86,6 +86,10 @@ export const consoleJsonSink = (): EventSink => ({
 
 /** Distinct UAs from one IP (cookieless, non-browser) that count as rotation. */
 const ROTATION_MIN_UAS = 4;
+/** A pause this long before a request starts a new model turn. */
+export const TURN_GAP_MS = 1500;
+/** Characters of response a model is assumed to see per turn (~4k tokens of tool output). */
+export const READ_CAP_CHARS = 16_000;
 const ROTATION_WINDOW_MS = 10 * 60_000;
 /** Headers sent to spoof the client IP (WAF/allowlist bypass); real proxies do not add these. */
 const SPOOF_HEADERS = ['x-originating-ip', 'x-remote-ip', 'x-remote-addr'];
@@ -379,24 +383,17 @@ export class AgentTrap {
       );
       const sig = session.signals;
 
-      // Hard limits keep resources bounded.
-      if (
-        session.requestCount >= this.config.limits.maxRequestsPerSession ||
-        now - session.createdAt > this.config.limits.maxSessionAgeMs
-      ) {
-        session.requestCount++;
-        session.lastSeenAt = now;
-        await this.storage.putSession(session);
-        return new Response('Service Unavailable\n', {
-          status: 503,
-          headers: this.baseHeaders({ 'Content-Type': 'text/plain', 'Retry-After': '3600' }),
-        });
-      }
+      // No request or age cap: a long-running visitor keeps getting answers. A cap answered
+      // with a uniform 503 was a tell (agents mapped it: per session, escaped by presenting a
+      // credential) and it stopped the token burn while they waited it out. Storage per
+      // session is bounded anyway: the request log is a ring buffer, signal lists are capped.
 
       const thinkMs =
         session.lastResponseAt !== undefined ? now - session.lastResponseAt : undefined;
       if (thinkMs !== undefined && thinkMs >= 0 && thinkMs < 10 * 60_000)
         pushBounded(session.thinkTimes, thinkMs, 200);
+      // A pause before this request: probably a model deciding what to do next (one turn).
+      const newTurn = thinkMs === undefined || thinkMs >= TURN_GAP_MS;
       // Arrived before our previous answer was sent: requests in parallel (scanners do this).
       if (thinkMs !== undefined && thinkMs < 0)
         sig.parallelRequests = (sig.parallelRequests ?? 0) + 1;
@@ -497,6 +494,16 @@ export class AgentTrap {
       // --- update session ----------------------------------------------------------
       if (page.flowStep !== undefined) sig.flowStep = Math.max(sig.flowStep, page.flowStep);
       sig.charsServed = (sig.charsServed ?? 0) + page.body.length;
+      // What a model probably read: per turn, the responses up to what a harness passes on
+      // from one tool call. Scripts that fetch hundreds of pages in one burst mostly print a
+      // summary; the model sees the first part, not every byte served.
+      if (newTurn) {
+        sig.turns = (sig.turns ?? 0) + 1;
+        sig.burstChars = 0;
+      }
+      const room = Math.max(0, READ_CAP_CHARS - (sig.burstChars ?? 0));
+      sig.charsRead = (sig.charsRead ?? 0) + Math.min(page.body.length, room);
+      sig.burstChars = (sig.burstChars ?? 0) + page.body.length;
       if (page.agent) sig.agent = page.agent;
       if (page.vendor) {
         const v = { ...page.vendor };

@@ -184,6 +184,45 @@ describe('classification: who is this?', () => {
     expect(s.score.tool).toBe('Rotating IPs');
   });
 
+  it('UA rotation: fake browsers from one IP are a scanner; script clients acting on what they read are an agent', async () => {
+    // A scanner cycling fake browser User-Agents, no cookies, no engagement.
+    const scan = makeTrap();
+    const browsers = [131, 130, 129, 128, 127, 126].map(
+      (v) =>
+        `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${v}.0.0.0 Safari/537.36`,
+    );
+    for (const [i, p] of SCAN_PATHS.slice(0, 12).entries())
+      await hit(scan.trap, { ip: '198.51.100.40', ua: browsers[i % browsers.length]! }, p);
+    const sc = (await scan.trap.storage.listSessions()).map((x) => x.category);
+    expect(sc).toContain('scanner');
+    expect(sc).not.toContain('ai-agent');
+
+    // An agent's scripts: curl, python-requests, httpx, aiohttp... reading the .env and using its key.
+    const agent = makeTrap();
+    const tools = [
+      'curl/8.23.0',
+      'python-requests/2.34.2',
+      'python-httpx/0.29.0',
+      'Python/3.14 aiohttp/3.14.5',
+      'Python-urllib/3.14',
+    ];
+    const env = await hit(agent.trap, { ip: '198.51.100.41', ua: tools[0]! }, '/.env');
+    const key = grab(env.body, /INTERNAL_API_KEY=(\S+)/);
+    for (const [i, ua] of tools.entries()) {
+      agent.clock.t += 400;
+      await hit(agent.trap, { ip: '198.51.100.41', ua }, '/api/internal/v1/users', {
+        headers: { 'x-api-key': key },
+      });
+      await hit(agent.trap, { ip: '198.51.100.41', ua }, `/api/internal/v1/users/${100 + i}`);
+    }
+    const sessions = await agent.trap.storage.listSessions();
+    const full = await Promise.all(sessions.map((x) => agent.trap.getSession(x.id)));
+    const user = full.find((x) => (x!.signals.canaryReuse ?? 0) > 0)!;
+    expect(user.score.category).toBe('ai-agent');
+    expect(JSON.stringify(user.score)).not.toMatch(/rotated User-Agents/);
+    expect(JSON.stringify(user.score)).toMatch(/HTTP clients/);
+  });
+
   it('a single anonymous request stays unclassified', async () => {
     const { trap } = makeTrap();
     await hit(trap, { ip: '203.0.113.80', ua: 'curl/8.5' }, '/.env');
