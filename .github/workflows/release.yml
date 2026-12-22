@@ -1,7 +1,7 @@
 name: release
 
 # Publishes the multi-arch image to GitHub Container Registry:
-# - every green CI run on main  → :latest, :edge, :sha-<short>
+# - every green CI run on main  → :sha-<short>, and :latest, :edge if still main's newest commit
 # - every version tag (v1.2.3)  → :1.2.3, :1.2
 on:
   workflow_run:
@@ -33,6 +33,19 @@ jobs:
         run: |
           SHA="${{ github.event.workflow_run.head_sha || github.sha }}"
           echo "short=${SHA::7}" >> "$GITHUB_OUTPUT"
+      - id: head
+        # :latest and :edge only from the newest commit on main. Builds run in the order CI
+        # finishes, not the order of commits: two quick pushes (a change, then its release)
+        # could otherwise leave :latest on the older one.
+        if: github.event_name == 'workflow_run'
+        run: |
+          MAIN="$(git ls-remote "https://github.com/${{ github.repository }}" refs/heads/main | cut -f1)"
+          if [ "$MAIN" = "${{ github.event.workflow_run.head_sha }}" ]; then
+            echo "newest=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "newest=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::main has moved on to ${MAIN::7}; not tagging :latest / :edge"
+          fi
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
         with:
@@ -44,8 +57,8 @@ jobs:
         with:
           images: ghcr.io/${{ github.repository }}
           tags: |
-            type=raw,value=latest,enable=${{ github.event_name == 'workflow_run' }}
-            type=raw,value=edge,enable=${{ github.event_name == 'workflow_run' }}
+            type=raw,value=latest,enable=${{ github.event_name == 'workflow_run' && steps.head.outputs.newest == 'true' }}
+            type=raw,value=edge,enable=${{ github.event_name == 'workflow_run' && steps.head.outputs.newest == 'true' }}
             type=raw,value=sha-${{ steps.src.outputs.short }},enable=${{ github.event_name == 'workflow_run' }}
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
