@@ -39,12 +39,18 @@ const RECENT_MS = 7 * DAY;
 /** Per source: minimum gap between calls, and a daily budget (free tiers). */
 const PACE: Record<LookupSource, { gapMs: number; perDay: number }> = {
   internetdb: { gapMs: 1_000, perDay: 5_000 },
-  // ISC asks API users to go slowly; a rate-limited client gets locked out for a while.
-  isc: { gapMs: 10_000, perDay: 2_000 },
+  // ISC asks API users to go slowly and does not publish its limit; around 100 an hour
+  // draws 429s. One every 40 s (90 an hour), slower after each 429.
+  isc: { gapMs: 40_000, perDay: 1_500 },
   // Free AbuseIPDB: 1,000 checks a day. Keep some for manual use.
   abuseipdb: { gapMs: 3_000, perDay: 800 },
 };
 const REPORT_PER_DAY = 800;
+const SOURCE_NAME: Record<LookupSource, string> = {
+  internetdb: 'Shodan InternetDB',
+  isc: 'DShield (isc.sans.edu)',
+  abuseipdb: 'AbuseIPDB',
+};
 /** Free blocklists, no key or sign-up. Each is fetched at most once a day. */
 const LISTS: Record<ListSource, { urls: string[]; parse: (t: string) => ListEntry[] }> = {
   // Networks run by spammers and cybercriminals (hijacked or rented for abuse).
@@ -249,6 +255,8 @@ export class IntelWorker {
   private timer: ReturnType<typeof setInterval> | undefined;
   private running = false;
   private lastCall: Partial<Record<IntelSource, number>> = {};
+  /** Spacing multiplier per source: doubles after each 429 (up to 8x) for this run. */
+  private slower: Partial<Record<IntelSource, number>> = {};
   private pausedUntil: Partial<Record<IntelSource | 'report', number>> = {};
   private readonly matchers = new Map<ListSource, (ip: string) => string | undefined>();
   /** Addresses someone opened in the console: looked up before the rest. */
@@ -441,7 +449,10 @@ export class IntelWorker {
       const stale = this.store.intelStale(ips, source, t - INTEL_TTL_MS, t - 6 * 3_600_000);
       for (const ip of stale) {
         if (budget-- <= 0) break;
-        const wait = (this.lastCall[source] ?? 0) + pace.gapMs - this.now();
+        const gap = pace.gapMs * (this.slower[source] ?? 1);
+        const wait = (this.lastCall[source] ?? 0) + gap - this.now();
+        // A short wait is slept; a long one waits for a later round, not holding up the rest.
+        if (wait > 2_000) break;
         if (wait > 0 && !this.opts.fetch) await new Promise((r) => setTimeout(r, wait));
         this.lastCall[source] = this.now();
         this.store.countIntel(day, source);
@@ -451,7 +462,12 @@ export class IntelWorker {
         } catch (e) {
           if ((e as Error).message === 'rate-limited') {
             this.pausedUntil[source] = this.now() + 3_600_000;
-            this.log(`agent-trap hub: ${source} asked us to slow down; pausing it for an hour`);
+            const x = Math.min(8, (this.slower[source] ?? 1) * 2);
+            this.slower[source] = x;
+            this.log(
+              `agent-trap hub: threat intel: ${SOURCE_NAME[source]} rate-limited us (HTTP 429); ` +
+                `pausing it for an hour, then one lookup every ${Math.round((pace.gapMs * x) / 1000)} s`,
+            );
             break;
           }
           this.store.putIntel(ip, source, this.now(), false, {});

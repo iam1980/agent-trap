@@ -53,8 +53,12 @@ function seed(store: HubStore) {
 /** Fake network: records every call and answers like the real services. */
 function fakeNet() {
   const calls: { url: string; init: RequestInit }[] = [];
+  // Each call takes a minute of (fake) time, so per-source spacing lets the next one through.
+  let t = NOW;
+  const now = () => t;
   const fetch = async (url: string, init: RequestInit) => {
     calls.push({ url, init });
+    t += 60_000;
     const json = (b: unknown, status = 200) =>
       new Response(JSON.stringify(b), { status, headers: { 'content-type': 'application/json' } });
     if (url.includes('spamhaus.org/drop/drop_v4'))
@@ -96,7 +100,7 @@ function fakeNet() {
       return json({ data: { abuseConfidenceScore: 100 } });
     return json({}, 500);
   };
-  return { calls, fetch };
+  return { calls, fetch, now };
 }
 
 describe('threat intel', () => {
@@ -194,9 +198,11 @@ describe('threat intel', () => {
     const own = ownMatcher([{ cidr: '5.203.232.57/32', added: 0 }]);
     const w = new IntelWorker(store, () => own, {
       fetch: net.fetch,
-      now: () => NOW,
+      now: net.now,
       tickMs: 60_000,
     });
+    // DShield is spaced (one call per round here): two rounds cover both addresses.
+    await w.tick();
     await w.tick();
     const looked = net.calls
       .map((c) => c.url)
@@ -243,7 +249,7 @@ describe('threat intel', () => {
     const own = ownMatcher([{ cidr: '5.203.232.57/32', added: 0 }]);
     const quiet = new IntelWorker(store, () => own, {
       fetch: net.fetch,
-      now: () => NOW,
+      now: net.now,
       abuseipdbKey: KEY,
     });
     await quiet.tick();
@@ -258,7 +264,7 @@ describe('threat intel', () => {
     net.calls.length = 0;
     const reporting = new IntelWorker(store, () => own, {
       fetch: net.fetch,
-      now: () => NOW,
+      now: net.now,
       abuseipdbKey: KEY,
       report: true,
     });
@@ -285,7 +291,7 @@ describe('threat intel', () => {
     // One lookup per source per round: only the first candidate is done.
     const w = new IntelWorker(store, () => () => undefined, {
       fetch: net.fetch,
-      now: () => NOW,
+      now: net.now,
       tickMs: 1_000,
     });
     const before = w.lookup('198.51.100.9');
@@ -326,5 +332,38 @@ describe('threat intel', () => {
     await w.tick();
     await w.tick();
     expect(n).toBe(1);
+  });
+
+  it('spaces DShield lookups and slows them after a 429', async () => {
+    const store = new HubStore(':memory:');
+    seed(store);
+    let t = NOW;
+    const isc: number[] = [];
+    let limited = true;
+    const logs: string[] = [];
+    const fetch = async (url: string) => {
+      if (url.includes('isc.sans.edu')) {
+        isc.push(t);
+        if (limited) return new Response('', { status: 429 });
+        return new Response('{"ip":{}}');
+      }
+      if (url.includes('shodan')) return new Response('{}', { status: 404 });
+      return new Response('');
+    };
+    const w = new IntelWorker(store, () => () => undefined, {
+      fetch,
+      now: () => t,
+      log: (m) => logs.push(m),
+    });
+    await w.tick();
+    expect(isc).toHaveLength(1);
+    expect(logs[0]).toBe(
+      'agent-trap hub: threat intel: DShield (isc.sans.edu) rate-limited us (HTTP 429); pausing it for an hour, then one lookup every 80 s',
+    );
+    // Paused for the hour; then one call per 80 s, not 40.
+    limited = false;
+    for (t = NOW + 3_600_000 + 1; t < NOW + 3_600_000 + 170_000; t += 15_000) await w.tick();
+    expect(isc.length).toBe(3);
+    expect(isc[2]! - isc[1]!).toBeGreaterThanOrEqual(80_000);
   });
 });
