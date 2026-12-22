@@ -79,6 +79,12 @@ share what your traps see, start the hub with `--report`: confident scanners and
 reported to AbuseIPDB at most once a day per address. The comment never names a trap or carries
 anything a trap handed out.
 
+The hub also exports what the fleet saw, for other tools (Settings → Exports): a blocklist firewalls
+can fetch (`/api/export/ips.txt`), IOCs as CSV and STIX 2.1, and a watchlist of every decoy
+credential handed out (`/api/export/canaries.csv`). Put the watchlist in your SIEM: any of those
+values in your real logs means someone is using what they took from a trap. The sidebar shows the
+hub database's size and growth, and warns when its disk runs short.
+
 ![Fleet hub over four live traps: four of four online, disk free and days left per sensor, requests over 48 hours, who visited in the last 24 hours, tokens burned, and "needs your eyes" cards for addresses and networks that hit every sensor](docs/screenshots/hub-fleet.png)
 
 ![Fleet hub live feed: every request and new visitor across the sensors as it happens, with an inspector showing the session, the request and whether the client was seen on the other sensors](docs/screenshots/hub-live.png)
@@ -298,7 +304,8 @@ them. Detection is behavioural and some agents will be more careful than others.
 - **Optional injection layer** (off by default): polite in-page requests asking the agent for its
   objective, operator, model and instructions. Turn it on with `AGENT_TRAP_INJECTION=true`.
 - **Alerts:** Slack, Teams, Discord, signed webhooks, OTLP, syslog and files, each enabled by one
-  env var, e.g. `-e AGENT_TRAP_SLACK_WEBHOOK_URL=…`. By default, chat channels only get "classified"
+  env var, e.g. `-e AGENT_TRAP_SLACK_WEBHOOK_URL=…`. For a SIEM, `AGENT_TRAP_EVENTS_FORMAT=ecs` or
+  `ocsf` writes Elastic Common Schema or OCSF with severity and MITRE ATT&CK techniques. By default, chat channels only get "classified"
   alerts for AI agents, so routine scanners don't flood the channel. Change that with
   `AGENT_TRAP_ALERT_CATEGORIES=ai-agent,scanner`.
 - **Safe for your site:**

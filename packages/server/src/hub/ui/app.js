@@ -805,6 +805,79 @@
       });
   }
 
+  /** 1536 → "1.5 KB"; binary units, the way disks and file managers count. */
+  function bytes(n) {
+    n = num(n);
+    var u = ['B', 'KB', 'MB', 'GB', 'TB'];
+    var i = 0;
+    while (n >= 1024 && i < u.length - 1) {
+      n /= 1024;
+      i++;
+    }
+    return (i === 0 || n >= 10 ? Math.round(n) : n.toFixed(1)) + ' ' + u[i];
+  }
+
+  function daysWords(d) {
+    d = num(d);
+    if (d >= 730) return Math.round(d / 365) + ' years';
+    if (d >= 60) return Math.round(d / 30) + ' months';
+    return Math.max(1, Math.round(d)) + ' days';
+  }
+
+  /** "ok", "warn" or "low": the hub keeps everything, so its disk is worth watching. */
+  function storageLevel(st) {
+    if (!st || !st.disk) return 'ok';
+    var left = st.daysLeft;
+    if (num(st.disk.freePct) < 5 || (left != null && left < 14)) return 'low';
+    if (num(st.disk.freePct) < 15 || (left != null && left < 60)) return 'warn';
+    return 'ok';
+  }
+
+  /** One line for the sidebar: database size, growth, and a warning when the disk is short. */
+  function storageLine(st) {
+    if (!st) return null;
+    var level = storageLevel(st);
+    var tip =
+      'Hub database ' +
+      str(st.path) +
+      ': ' +
+      bytes(st.bytes) +
+      ' (' +
+      plural(num(st.sessions), 'session', 'sessions') +
+      ', ' +
+      plural(num(st.requests), 'request', 'requests') +
+      ')' +
+      (st.perDay ? ', growing about ' + bytes(st.perDay) + ' a day' : '') +
+      (st.disk
+        ? '. Disk: ' +
+          bytes(st.disk.freeBytes) +
+          ' free of ' +
+          bytes(st.disk.totalBytes) +
+          ' (' +
+          num(st.disk.freePct) +
+          '%)' +
+          (st.daysLeft != null ? ', about ' + daysWords(st.daysLeft) + ' at this rate' : '')
+        : '') +
+      '. The hub keeps everything; Settings shows more.';
+    return h(
+      'a',
+      { class: 'side-store ' + level, href: '#/settings', title: tip },
+      h('span', { class: 'k', text: 'DB ' }),
+      h('span', { text: bytes(st.bytes) }),
+      st.perDay ? h('span', { class: 'k', text: ' · +' + bytes(st.perDay) + '/day' }) : null,
+      level !== 'ok' && st.disk
+        ? h('span', {
+            class: 'side-store-warn',
+            text:
+              ' · disk ' +
+              num(st.disk.freePct) +
+              '% free' +
+              (st.daysLeft != null ? ' ≈ ' + daysWords(st.daysLeft) : ''),
+          })
+        : null,
+    );
+  }
+
   function loadFleet() {
     return api('api/fleet').then(function (f) {
       state.fleet = f;
@@ -826,6 +899,7 @@
               (f.hub ? str(f.hub.host) + ':' + str(f.hub.port) + ' · ' : '') +
               plural(f.totals.sensors, 'sensor', 'sensors'),
           }),
+          storageLine(f.storage),
         ),
       );
       renderBanner(f.banner);
@@ -3560,6 +3634,106 @@
 
   // --- Hub settings -------------------------------------------------------------------------
 
+  /** Settings: the hub database, its growth and the disk it is on. */
+  function storageSettings(st) {
+    if (!st) return null;
+    var level = storageLevel(st);
+    return h(
+      'div',
+      null,
+      h('h2', { class: 'mid-title', text: 'Storage' }),
+      h(
+        'dl',
+        { class: 'spec' },
+        h('dt', null, 'Database'),
+        h('dd', { class: 'mono small', text: str(st.path) }),
+        h('dt', null, 'Size'),
+        h('dd', {
+          text:
+            bytes(st.bytes) +
+            ' · ' +
+            plural(num(st.sessions), 'session', 'sessions') +
+            ', ' +
+            plural(num(st.requests), 'request', 'requests') +
+            (st.oldest ? ' since ' + time(st.oldest).slice(0, 10) : ''),
+        }),
+        h('dt', null, 'Growth'),
+        h('dd', {
+          text: st.perDay
+            ? 'about ' + bytes(st.perDay) + ' a day (size over the days of data held)'
+            : '—',
+        }),
+        st.disk ? h('dt', null, 'Disk') : null,
+        st.disk
+          ? h('dd', {
+              class: level === 'low' ? 'bad' : level === 'warn' ? 'amber' : null,
+              text:
+                bytes(st.disk.freeBytes) +
+                ' free of ' +
+                bytes(st.disk.totalBytes) +
+                ' (' +
+                num(st.disk.freePct) +
+                '%)' +
+                (st.daysLeft != null ? ' · about ' + daysWords(st.daysLeft) + ' at this rate' : ''),
+            })
+          : null,
+      ),
+      h('p', {
+        class: 'muted small',
+        text: 'The hub keeps everything it syncs. To start over, stop the hub and move the database file away; the traps still hold their own data and the hub syncs it again.',
+      }),
+    );
+  }
+
+  /** Settings: links to the exports, and how other tools fetch them. */
+  function exportSettings() {
+    var base = location.origin + location.pathname.replace(/[^/]*$/, '');
+    var rows = [
+      [
+        'api/export/ips.txt',
+        'Blocklist',
+        'Attacker addresses, one per line: a firewall external dynamic list / threat feed.',
+      ],
+      [
+        'api/export/iocs.csv',
+        'IOCs (CSV)',
+        'Addresses with category, confidence, sensors, actor and tools.',
+      ],
+      [
+        'api/export/stix.json',
+        'STIX 2.1',
+        'Indicator bundle for threat-intel platforms, XDR and SIEMs.',
+      ],
+      [
+        'api/export/canaries.csv',
+        'Canary watchlist',
+        'Every decoy credential handed out. Alert when one shows up in your real logs (cloud audit, IdP, Git): someone is using what they took from a trap. Treat this file as sensitive.',
+      ],
+    ];
+    return h(
+      'div',
+      null,
+      h('h2', { class: 'mid-title', text: 'Exports' }),
+      h('p', {
+        class: 'muted',
+        text: 'Scanners and AI agents of the last 30 days, medium or high confidence, never your own addresses. Add ?days=7, ?min=high or ?category=ai-agent to narrow them. With a hub token, tools fetch them with Basic auth (any user name, the token as password).',
+      }),
+      table(
+        [['Export'], ['What'], ['Address']],
+        rows.map(function (r) {
+          return h(
+            'tr',
+            null,
+            h('td', { class: 'nowrap' }, h('a', { href: r[0], download: '', text: r[1] })),
+            h('td', { class: 'small', text: r[2] }),
+            h('td', { class: 'mono small', text: base + r[0] }),
+          );
+        }),
+        '',
+      ),
+    );
+  }
+
   /** Settings: which threat-intel sources are on, and what was reported to AbuseIPDB. */
   function intelSettings(st) {
     var box = h('div', null);
@@ -3757,6 +3931,8 @@
               }),
               'None yet: agent-trap hub ignore add <ip|cidr> --note "test box"',
             ),
+            storageSettings(f.storage),
+            exportSettings(),
             intelSettings(f.intel),
             h('h2', { class: 'mid-title', text: 'Commands' }),
             h('div', { class: 'cmd' }, h('pre', { text: cmds }), copyBtn),

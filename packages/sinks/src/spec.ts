@@ -2,6 +2,10 @@
 import type { AlertRule, EventSink, TrapEventType } from '@agent-trap/core';
 import { z } from 'zod';
 import { discordSink, otlpSink, slackSink, teamsSink, webhookSink } from './http-sinks.js';
+import type { EventFormat } from './format.js';
+
+/** raw (agent-trap JSON), ecs (Elastic Common Schema) or ocsf (OCSF 1.3). */
+const format = z.enum(['raw', 'ecs', 'ocsf']).optional();
 
 const filter = {
   types: z
@@ -22,6 +26,7 @@ export const sinkSpecSchema = z.discriminatedUnion('type', [
       url: z.string().url(),
       secret: z.string().optional(),
       headers: z.record(z.string()).optional(),
+      format,
       ...filter,
     })
     .strict(),
@@ -42,6 +47,7 @@ export const sinkSpecSchema = z.discriminatedUnion('type', [
       type: z.literal('syslog'),
       url: z.string().regex(/^(udp|tcp):\/\/[^/]+:\d+$/),
       facility: z.number().int().min(0).max(23).optional(),
+      format,
       ...filter,
     })
     .strict(),
@@ -50,6 +56,7 @@ export const sinkSpecSchema = z.discriminatedUnion('type', [
       type: z.literal('file'),
       path: z.string().min(1),
       maxBytes: z.number().int().positive().optional(),
+      format,
       ...filter,
     })
     .strict(),
@@ -58,6 +65,10 @@ export type SinkSpec = z.infer<typeof sinkSpecSchema>;
 
 export interface SpecContext {
   dashboardUrl?: string;
+  /** This sensor's name in SIEM records (observer), e.g. "zrh-oci-1". */
+  sensor?: string;
+  /** Product version for SIEM records. */
+  version?: string;
   fetch?: typeof fetch;
   onError?: (err: unknown) => void;
 }
@@ -81,6 +92,9 @@ export function sinkFromSpec(spec: SinkSpec, ctx: SpecContext = {}): EventSink |
         url: spec.url,
         ...(spec.secret ? { secret: spec.secret } : {}),
         ...(spec.headers ? { headers: spec.headers } : {}),
+        ...(spec.format ? { format: spec.format } : {}),
+        ...(ctx.sensor ? { sensor: ctx.sensor } : {}),
+        ...(ctx.version ? { version: ctx.version } : {}),
       });
     case 'slack':
       return slackSink({ ...common, url: spec.url });
@@ -125,6 +139,9 @@ export function parseHeaderList(s: string | undefined): Record<string, string> |
  */
 export function specsFromEnv(env: Record<string, string | undefined>): SinkSpec[] {
   const specs: SinkSpec[] = [];
+  // One format for the SIEM-facing sinks (webhook, syslog, file): raw, ecs or ocsf.
+  const fmt = env.AGENT_TRAP_EVENTS_FORMAT?.trim().toLowerCase() as EventFormat | undefined;
+  const format = fmt ? { format: fmt } : {};
   const rules = env.AGENT_TRAP_ALERT_RULES?.split(',')
     .map((r) => r.trim())
     .filter(Boolean) as SinkSpec['rules'];
@@ -140,6 +157,7 @@ export function specsFromEnv(env: Record<string, string | undefined>): SinkSpec[
       type: 'webhook',
       url: env.AGENT_TRAP_WEBHOOK_URL,
       ...(env.AGENT_TRAP_WEBHOOK_SECRET ? { secret: env.AGENT_TRAP_WEBHOOK_SECRET } : {}),
+      ...format,
     });
   if (env.AGENT_TRAP_SLACK_WEBHOOK_URL)
     specs.push({ type: 'slack', url: env.AGENT_TRAP_SLACK_WEBHOOK_URL, ...chat });
@@ -157,8 +175,10 @@ export function specsFromEnv(env: Record<string, string | undefined>): SinkSpec[
     );
     specs.push({ type: 'otlp', endpoint: otlp, ...(headers ? { headers } : {}) });
   }
-  if (env.AGENT_TRAP_SYSLOG_URL) specs.push({ type: 'syslog', url: env.AGENT_TRAP_SYSLOG_URL });
-  if (env.AGENT_TRAP_EVENTS_FILE) specs.push({ type: 'file', path: env.AGENT_TRAP_EVENTS_FILE });
+  if (env.AGENT_TRAP_SYSLOG_URL)
+    specs.push({ type: 'syslog', url: env.AGENT_TRAP_SYSLOG_URL, ...format });
+  if (env.AGENT_TRAP_EVENTS_FILE)
+    specs.push({ type: 'file', path: env.AGENT_TRAP_EVENTS_FILE, ...format });
   return specs.map((s) => sinkSpecSchema.parse(s));
 }
 
@@ -168,7 +188,14 @@ export function sinksFromEnv(
   ctx: SpecContext = {},
 ): EventSink[] {
   const dashboardUrl = ctx.dashboardUrl ?? env.AGENT_TRAP_DASHBOARD_URL;
+  const sensor = ctx.sensor ?? env.AGENT_TRAP_SENSOR_NAME;
   return specsFromEnv(env)
-    .map((s) => sinkFromSpec(s, { ...ctx, ...(dashboardUrl ? { dashboardUrl } : {}) }))
+    .map((s) =>
+      sinkFromSpec(s, {
+        ...ctx,
+        ...(dashboardUrl ? { dashboardUrl } : {}),
+        ...(sensor ? { sensor } : {}),
+      }),
+    )
     .filter((s): s is EventSink => s !== null);
 }

@@ -24,3 +24,13 @@ export {
   parseHeaderList,
 } from './spec.js';
 export type { SinkSpec, SpecContext } from './spec.js';
+export {
+  formatEvent,
+  eventMeta,
+  rawRecord,
+  ecsRecord,
+  ocsfRecord,
+  EVENT_FORMATS,
+  RAW_SCHEMA,
+} from './format.js';
+export type { EventFormat, FormatContext, EventMeta, Severity, Technique } from './format.js';

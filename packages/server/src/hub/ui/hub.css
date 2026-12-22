@@ -1850,3 +1850,22 @@ th.num .sort {
   color: var(--t-agent);
   background: var(--tint-agent);
 }
+
+/* Hub database size in the sidebar; amber/red when the disk runs short. */
+.side-store {
+  display: block;
+  margin-top: 2px;
+  font: 11px var(--mono);
+  color: var(--text);
+  text-decoration: none;
+}
+.side-store:hover {
+  text-decoration: underline dotted;
+}
+.side-store.warn .side-store-warn {
+  color: var(--warn);
+}
+.side-store.low .side-store-warn {
+  color: var(--bad);
+  font-weight: 600;
+}

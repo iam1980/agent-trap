@@ -283,6 +283,8 @@ export type TrapEventType =
   'session.new' | 'request' | 'canary.issued' | 'canary.reuse' | 'capture' | 'alert';
 
 export interface TrapEvent {
+  /** Unique per event (a UUID), the same in every sink. Set by the engine. */
+  id?: string;
   ts: number;
   type: TrapEventType;
   sessionId: string;
@@ -290,6 +292,8 @@ export interface TrapEvent {
   ip: string;
   userAgent: string;
   path?: string;
+  /** The host the client asked for (Host header), e.g. "staging-api.example.com". */
+  host?: string;
   method?: string;
   node?: string;
   score?: number;

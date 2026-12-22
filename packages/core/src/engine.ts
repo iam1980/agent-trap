@@ -642,6 +642,7 @@ export class AgentTrap {
         ip: meta.ip,
         userAgent: ua,
         path: npath,
+        host: url.host,
         method: req.method,
         node: page.node,
         score: session.score.value,
@@ -833,6 +834,7 @@ export class AgentTrap {
         ip: meta.ip,
         userAgent: ua,
         path: npath,
+        host: url.host,
         method: req.method,
         node: 'miss',
         score: session.score.value,
@@ -1322,6 +1324,8 @@ export class AgentTrap {
    * failing sinks (webhooks, chat) never affect request handling.
    */
   private emit(waitUntil: RequestMeta['waitUntil'], e: TrapEvent): void {
+    // One id per event, the same in every sink: SIEMs dedupe and correlate on it.
+    e.id ??= newEventId();
     const pending: Promise<unknown>[] = [];
     for (const s of this.sinks) {
       try {
@@ -1374,4 +1378,10 @@ export function createAgentTrap(
   deps: AgentTrapDeps = {},
 ): AgentTrap {
   return new AgentTrap(config, deps);
+}
+
+function newEventId(): string {
+  const c = globalThis.crypto as Crypto | undefined;
+  if (c?.randomUUID) return c.randomUUID();
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
 }

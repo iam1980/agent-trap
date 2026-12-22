@@ -189,6 +189,17 @@ function body(path: string): unknown {
           probes24: [],
         }),
       ],
+      storage: {
+        path: EVIL,
+        bytes: 1.5 * 1024 ** 3,
+        walBytes: 0,
+        sessions: 4,
+        requests: 9,
+        oldest: now - 30 * 86_400_000,
+        perDay: 50 * 1024 ** 2,
+        disk: { freePct: 4, freeBytes: 2 * 1024 ** 3, totalBytes: 50 * 1024 ** 3 },
+        daysLeft: 40,
+      },
       totals: {
         sensors: 2,
         online: 1,
@@ -369,6 +380,12 @@ describe('hub console rendering of attacker-controlled data', () => {
     (banner.querySelector('.dismiss') as HTMLButtonElement).click();
     expect(banner.hidden).toBe(true);
     expect(window.localStorage.getItem('hub.dismissed')).toBe('[9]');
+    // Hub database: size and growth in the sidebar; a short disk is flagged.
+    const store = document.querySelector('.side-store')!;
+    expect(store.textContent).toBe('DB 1.5 GB · +50 MB/day · disk 4% free ≈ 40 days');
+    expect(store.className).toBe('side-store low');
+    expect(store.getAttribute('title')).toContain('growing about 50 MB a day');
+    expect(store.querySelector('img, script')).toBeNull();
   });
 
   it('is light by default and remembers the dark choice', async () => {

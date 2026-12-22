@@ -1,6 +1,7 @@
 import dns from 'node:dns/promises';
 import http, { type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { hostname } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { Readable } from 'node:stream';
 import {
@@ -15,6 +16,7 @@ import {
   type DnsResolver,
   type EventSink,
   type TrapStorage,
+  VERSION,
 } from '@agent-trap/core';
 import { nodeSinkFromSpec } from '@agent-trap/sinks/node';
 import { adminHandler } from './admin.js';
@@ -134,6 +136,8 @@ export async function startServer(
     .map((spec) =>
       nodeSinkFromSpec(spec, {
         ...(dashboardUrl ? { dashboardUrl } : {}),
+        sensor: cfg.server.sensorName ?? hostname(),
+        version: VERSION,
         onError: (e) => log(`agent-trap sink error: ${(e as Error).message ?? e}`),
       }),
     )

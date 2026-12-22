@@ -3,7 +3,7 @@
  * summaries, recent requests, issued canaries, markers seen), the live event
  * feed, and per-sensor sync state (change-feed epoch and cursor, health).
  */
-import { chmodSync, closeSync, existsSync, mkdirSync, openSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync, statSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync, type StatementSync } from 'node:sqlite';
 import type { IntelSource } from './intel.js';
@@ -391,7 +391,11 @@ export class HubStore {
   private inserts = 0;
   private readonly syncs = new Map<string, SyncProgress>();
 
+  /** The database file (":memory:" in tests). */
+  readonly path: string;
+
   constructor(path: string) {
+    this.path = path;
     if (path !== ':memory:') {
       mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
       if (!existsSync(path)) closeSync(openSync(path, 'a', 0o600));
@@ -482,6 +486,76 @@ export class HubStore {
 
   close(): void {
     this.db.close();
+  }
+
+  // --- storage --------------------------------------------------------------------------
+
+  /** Size of the database on disk (with its write-ahead log) and how much it holds. */
+  storageStats(): {
+    path: string;
+    bytes: number;
+    walBytes: number;
+    sessions: number;
+    requests: number;
+    oldest: number | null;
+  } {
+    const size = (p: string) => {
+      try {
+        return statSync(p).size;
+      } catch {
+        return 0;
+      }
+    };
+    const mem = this.path === ':memory:';
+    const one = (sql: string) => (this.db.prepare(sql).get() as Row | undefined) ?? {};
+    const oldest = one('SELECT MIN(created_at) AS t FROM sessions').t;
+    return {
+      path: this.path,
+      bytes: mem ? 0 : size(this.path),
+      walBytes: mem ? 0 : size(`${this.path}-wal`) + size(`${this.path}-shm`),
+      sessions: Number(one('SELECT COUNT(*) AS n FROM sessions').n ?? 0),
+      requests: Number(one('SELECT COUNT(*) AS n FROM requests').n ?? 0),
+      oldest: oldest === null || oldest === undefined ? null : Number(oldest),
+    };
+  }
+
+  // --- exports ---------------------------------------------------------------------------
+
+  /** Scanner and AI-agent sessions seen since `since`, for IOC exports. */
+  attackerRows(since: number): {
+    sensor: string;
+    id: string;
+    ip: string;
+    userAgent: string;
+    category: string;
+    confidence: string;
+    tool?: string;
+    score: number;
+    first: number;
+    last: number;
+  }[] {
+    return (
+      this.db
+        .prepare(
+          "SELECT sensor, id, ip, category, created_at, last_seen, json_extract(summary, '$.userAgent') AS ua, " +
+            "json_extract(summary, '$.confidence') AS conf, json_extract(summary, '$.tool') AS tool, " +
+            "json_extract(summary, '$.score') AS score FROM sessions " +
+            "WHERE last_seen >= ? AND ip IS NOT NULL AND category IN ('scanner', 'ai-agent') " +
+            'ORDER BY last_seen DESC LIMIT 100000',
+        )
+        .all(since) as Row[]
+    ).map((r) => ({
+      sensor: String(r.sensor),
+      id: String(r.id),
+      ip: String(r.ip),
+      userAgent: typeof r.ua === 'string' ? r.ua : '',
+      category: String(r.category),
+      confidence: typeof r.conf === 'string' ? r.conf : 'low',
+      ...(typeof r.tool === 'string' ? { tool: r.tool } : {}),
+      score: Number(r.score ?? 0),
+      first: Number(r.created_at),
+      last: Number(r.last_seen),
+    }));
   }
 
   // --- threat intel -----------------------------------------------------------------------

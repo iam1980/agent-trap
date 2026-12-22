@@ -7,6 +7,7 @@ import { connect, type Socket } from 'node:net';
 import type { EventSink, TrapEvent } from '@agent-trap/core';
 import { RateLimiter, matches, type SinkFilter } from './common.js';
 import { sinkFromSpec, type SinkSpec, type SpecContext } from './spec.js';
+import { eventMeta, formatEvent, type EventFormat, type FormatContext } from './format.js';
 
 export interface SyslogSinkOptions extends SinkFilter {
   /** udp://host:514 or tcp://host:601 */
@@ -18,13 +19,18 @@ export interface SyslogSinkOptions extends SinkFilter {
   /** Default 16 (local0). */
   facility?: number;
   appName?: string;
+  /** raw (default), ecs or ocsf. */
+  format?: EventFormat;
+  /** This sensor's name in the record (observer); the syslog HOSTNAME too. */
+  sensor?: string;
+  version?: string;
   onError?: (err: unknown) => void;
 }
 
+/** Syslog severity from the event's: high 3 (error), medium 4, low 5, informational 6. */
 function severity(e: TrapEvent): number {
-  if (e.type === 'alert' || e.type === 'canary.reuse') return 4; // warning
-  if (e.type === 'request') return 7; // debug
-  return 6; // informational
+  if (e.type === 'request') return 7; // debug: the bulk of the traffic
+  return { critical: 2, high: 3, medium: 4, low: 5, informational: 6 }[eventMeta(e).severity];
 }
 
 /** RFC 5424 line: <PRI>1 TIMESTAMP HOST APP - MSGID - JSON */
@@ -33,10 +39,12 @@ export function syslogLine(
   facility = 16,
   appName = 'agent-trap',
   host = hostname(),
+  format: EventFormat = 'raw',
+  ctx: FormatContext = {},
 ): string {
   const pri = facility * 8 + severity(e);
   const msgid = e.type.replace(/[^\w.-]/g, '').slice(0, 32) || '-';
-  const msg = JSON.stringify({ source: 'agent-trap', ...e });
+  const msg = JSON.stringify(formatEvent(e, format, ctx));
   return `<${pri}>1 ${new Date(e.ts).toISOString()} ${host.replace(/\s/g, '') || '-'} ${appName} - ${msgid} - ${msg}`;
 }
 
@@ -51,6 +59,10 @@ export function syslogSink(
     ((e: unknown) => console.error('agent-trap syslog sink:', e instanceof Error ? e.message : e));
   const limiter = opts.maxPerMinute ? new RateLimiter(opts.maxPerMinute) : undefined;
   const maxQueued = opts.maxQueuedBytes ?? 1024 * 1024;
+  const ctx: FormatContext = {
+    ...(opts.sensor ? { sensor: opts.sensor } : {}),
+    ...(opts.version ? { version: opts.version } : {}),
+  };
   let udp: UdpSocket | undefined;
   let tcp: Socket | undefined;
   let nextConnectAt = 0;
@@ -97,7 +109,9 @@ export function syslogSink(
       if (!matches(e, opts)) return;
       if (limiter && limiter.take() === null) return;
       try {
-        send(syslogLine(e, opts.facility, opts.appName));
+        send(
+          syslogLine(e, opts.facility, opts.appName, opts.sensor ?? hostname(), opts.format, ctx),
+        );
       } catch (err) {
         onError(err);
       }
@@ -117,10 +131,14 @@ export interface FileSinkOptions extends SinkFilter {
   /** Rotate to <path>.1 when the file exceeds this size (default 100 MB). */
   maxBytes?: number;
   maxPerMinute?: number;
+  /** raw (default), ecs or ocsf. */
+  format?: EventFormat;
+  sensor?: string;
+  version?: string;
   onError?: (err: unknown) => void;
 }
 
-/** Appends one JSON object per line. Default: every event. */
+/** Appends one JSON object per line (raw, ECS or OCSF). Default: every event. */
 export function fileSink(opts: FileSinkOptions): EventSink {
   const max = opts.maxBytes ?? 100 * 1024 * 1024;
   const limiter = opts.maxPerMinute ? new RateLimiter(opts.maxPerMinute) : undefined;
@@ -128,6 +146,10 @@ export function fileSink(opts: FileSinkOptions): EventSink {
     opts.onError ??
     ((e: unknown) => console.error('agent-trap file sink:', e instanceof Error ? e.message : e));
   mkdirSync(dirname(opts.path), { recursive: true });
+  const ctx: FormatContext = {
+    ...(opts.sensor ? { sensor: opts.sensor } : {}),
+    ...(opts.version ? { version: opts.version } : {}),
+  };
   let size = 0;
   try {
     size = statSync(opts.path).size;
@@ -140,7 +162,7 @@ export function fileSink(opts: FileSinkOptions): EventSink {
       if (!matches(e, opts)) return;
       if (limiter && limiter.take() === null) return;
       try {
-        const line = JSON.stringify({ source: 'agent-trap', ...e }) + '\n';
+        const line = JSON.stringify(formatEvent(e, opts.format, ctx)) + '\n';
         if (size + line.length > max && size > 0) {
           renameSync(opts.path, `${opts.path}.1`);
           size = 0;
@@ -163,17 +185,28 @@ export function nodeSinkFromSpec(spec: SinkSpec, ctx: SpecContext = {}): EventSi
     ...(spec.categories ? { categories: spec.categories } : {}),
     ...(spec.maxPerMinute ? { maxPerMinute: spec.maxPerMinute } : {}),
   };
+  const fmt = {
+    ...(spec.type !== 'syslog' && spec.type !== 'file'
+      ? {}
+      : spec.format
+        ? { format: spec.format }
+        : {}),
+    ...(ctx.sensor ? { sensor: ctx.sensor } : {}),
+    ...(ctx.version ? { version: ctx.version } : {}),
+  };
   if (spec.type === 'syslog')
     return syslogSink({
       ...filter,
       url: spec.url,
       ...(spec.facility !== undefined ? { facility: spec.facility } : {}),
+      ...fmt,
     });
   if (spec.type === 'file')
     return fileSink({
       ...filter,
       path: spec.path,
       ...(spec.maxBytes ? { maxBytes: spec.maxBytes } : {}),
+      ...fmt,
     });
   return sinkFromSpec(spec, ctx);
 }

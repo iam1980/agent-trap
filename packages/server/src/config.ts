@@ -66,6 +66,8 @@ export const serverSchema = z
     dataDir: z.string().default('./data'),
     /** Log every event as JSON to stdout. */
     logEvents: z.boolean().default(true),
+    /** This sensor's name in SIEM records (default: the machine's hostname). */
+    sensorName: z.string().min(1).max(100).optional(),
     /** Alert/event sinks (also configurable with AGENT_TRAP_*_WEBHOOK_URL etc.). */
     sinks: z.array(sinkSpecSchema).default([]),
     dashboard: z
@@ -163,6 +165,7 @@ export function loadConfig(
   set('AGENT_TRAP_DASHBOARD_URL', (v) => (sub('dashboard').url = v));
   set('AGENT_TRAP_DASHBOARD', (v) => (sub('dashboard').enabled = /^(1|true|yes|on)$/i.test(v)));
   set('AGENT_TRAP_LOG_EVENTS', (v) => (s.logEvents = /^(1|true|yes|on)$/i.test(v)));
+  set('AGENT_TRAP_SENSOR_NAME', (v) => (s.sensorName = v));
 
   // Sinks from env vars are appended to the ones in the config file.
   s.sinks = [...((s.sinks as unknown[] | undefined) ?? []), ...specsFromEnv(env)];

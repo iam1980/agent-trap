@@ -2,7 +2,9 @@
  * Hub HTTP API and console, as a Web Fetch handler. Same-origin JSON for the
  * console; everything is read-only. Sensor tokens never leave the hub.
  */
-import { DASHBOARD_HEADERS, authorized } from '@agent-trap/core';
+import { dirname } from 'node:path';
+import { DASHBOARD_HEADERS, authorized, diskUsage } from '@agent-trap/core';
+import { buildIocs, canariesCsv, iocsCsv, ipsText, stixBundle } from './export.js';
 import { HUB_ASSETS } from './ui/assets.generated.js';
 import { actorGroups, actorId, actorLead, refKey } from './actors.js';
 import { AlertMonitor, compareVersions, newestVersion, SILENT_MS } from './alerts.js';
@@ -52,6 +54,19 @@ function respond(status: number, body: unknown, extra: Record<string, string> = 
 }
 
 const sleep = (ms: number) => new Promise((ok) => setTimeout(ok, ms));
+
+function text(body: string, type: string, filename?: string): Response {
+  return new Response(body, {
+    headers: {
+      'content-type': `${type}; charset=utf-8`,
+      'cache-control': 'no-store',
+      'x-content-type-options': 'nosniff',
+      ...(filename ? { 'content-disposition': `attachment; filename="${filename}"` } : {}),
+    },
+  });
+}
+
+const DAY_MS = 86_400_000;
 
 function sessionOut(s: StoredSession, own?: OwnMatcher) {
   const mine = own?.(s.ip, [s.createdAt, s.lastSeen]);
@@ -212,6 +227,34 @@ export function createHubHandler(opts: HubApiOptions) {
     return { ...summary, members, intel };
   }
 
+  /**
+   * The hub database: its size, how fast it grows (size over the days of data it holds) and
+   * how long the disk lasts at that rate. The hub keeps everything, so this only goes up.
+   */
+  function storageOut(t: number) {
+    const st = store.storageStats();
+    if (st.path === ':memory:') return null;
+    const total = st.bytes + st.walBytes;
+    const spanDays = st.oldest ? Math.max(1, (t - st.oldest) / DAY_MS) : 0;
+    const perDay = spanDays ? Math.round(total / spanDays) : 0;
+    const disk = diskUsage(dirname(st.path));
+    return {
+      path: st.path,
+      bytes: total,
+      walBytes: st.walBytes,
+      sessions: st.sessions,
+      requests: st.requests,
+      oldest: st.oldest,
+      perDay,
+      ...(disk
+        ? {
+            disk,
+            daysLeft: perDay > 0 ? Math.floor(disk.freeBytes / perDay) : null,
+          }
+        : {}),
+    };
+  }
+
   return async (request: Request): Promise<Response> => {
     const url = new URL(request.url);
     const path = url.pathname;
@@ -264,6 +307,51 @@ export function createHubHandler(opts: HubApiOptions) {
         }),
       });
     }
+    // --- exports for firewalls, SIEMs and threat-intel platforms -------------------------
+    if (path.startsWith('/api/export/')) {
+      const t = now();
+      const what = path.slice('/api/export/'.length);
+      if (what === 'canaries.csv') {
+        const rows = store.canaries(100_000).map((c) => ({
+          core: String(c.core),
+          token: String(c.token),
+          kind: String(c.kind),
+          sensor: String(c.sensor),
+          session: String(c.session),
+          path: c.path === null || c.path === undefined ? null : String(c.path),
+          issuedAt: Number(c.issuedAt),
+          reused: c.reusedOn.length,
+        }));
+        return text(canariesCsv(rows), 'text/csv', 'agent-trap-canaries.csv');
+      }
+      const days = num('days', 30, 365);
+      const minQ = url.searchParams.get('min');
+      const catQ = url.searchParams.get('category');
+      const groups = actorGroups(store.links());
+      const actorBy = new Map<string, string>();
+      for (const g of groups) {
+        const id = actorId(g.members);
+        for (const m of g.members) actorBy.set(refKey(m), id);
+      }
+      const iocs = buildIocs(store.attackerRows(t - days * DAY_MS), {
+        ...(minQ === 'low' || minQ === 'medium' || minQ === 'high' ? { minConfidence: minQ } : {}),
+        ...(catQ === 'ai-agent' || catQ === 'scanner' ? { category: catQ } : {}),
+        own: ownOf(),
+        actorOf: (sensor, id) => actorBy.get(refKey({ sensor, id })),
+      });
+      if (what === 'ips.txt') return text(ipsText(iocs), 'text/plain');
+      if (what === 'iocs.csv') return text(iocsCsv(iocs), 'text/csv', 'agent-trap-iocs.csv');
+      if (what === 'stix.json')
+        return new Response(JSON.stringify(stixBundle(iocs, { now: t }), null, 1), {
+          headers: {
+            'content-type': 'application/stix+json; version=2.1; charset=utf-8',
+            'cache-control': 'no-store',
+            'x-content-type-options': 'nosniff',
+          },
+        });
+      return respond(404, { error: 'unknown export' });
+    }
+
     if (path === '/api/fleet') {
       const t = now();
       const cfgs = opts.sensors();
@@ -276,6 +364,7 @@ export function createHubHandler(opts: HubApiOptions) {
         hub: opts.info ? { ...opts.info, storage: 'sqlite' } : null,
         ignore: opts.ignore?.() ?? [],
         intel: opts.intel ? opts.intel.status() : null,
+        storage: storageOut(t),
         newestVersion: newest ?? null,
         sensors,
         totals: {

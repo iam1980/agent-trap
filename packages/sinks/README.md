@@ -20,6 +20,27 @@ Chat sinks skip `first-touch` by default: on a public site every scanner trigger
 `minScore` and `maxPerMinute` (chat defaults to 20/min and reports how many alerts it dropped).
 Set `AGENT_TRAP_DASHBOARD_URL` to add "Open in dashboard" links.
 
+## SIEM and XDR formats
+
+The webhook, syslog and file sinks write `raw` (agent-trap's JSON, the default), `ecs` (Elastic
+Common Schema 8.x) or `ocsf` (OCSF 1.3). Set `format` per sink, or `AGENT_TRAP_EVENTS_FORMAT=ecs`
+for all three. `AGENT_TRAP_SENSOR_NAME` names the sensor in the records (the container defaults to
+its hostname).
+
+| Event                              | Severity                                                          | ATT&CK                                | OCSF class        |
+| ---------------------------------- | ----------------------------------------------------------------- | ------------------------------------- | ----------------- |
+| `request`, `session.new`           | informational                                                     | T1595.002 (scanner), T1595 (AI agent) | HTTP Activity     |
+| `canary.issued` (credential taken) | low                                                               | T1552.001                             | Detection Finding |
+| `capture`                          | medium                                                            | T1496.004 on the LLM proxy            | Detection Finding |
+| `canary.reuse`                     | high                                                              | T1078                                 | Detection Finding |
+| `alert`                            | by rule: canary-reuse high; high-score, AI agent medium; else low | as above                              | Detection Finding |
+
+Every record has the event id (`event.id` / `metadata.uid`), so a SIEM can deduplicate across sinks.
+ECS records set `observer.type: honeypot`, `source.ip`, `user_agent.original`, `url.path`,
+`url.domain`, `http.*`, `rule.name` and `threat.technique.*`; agent-trap's own fields sit under
+`agent_trap.*` (ECS) or `unmapped.agent_trap` (OCSF). The `raw` format adds `id`, `host`, `schema`,
+`sensor`, `severity` and `attack` to the fields it always had.
+
 Chat payloads escape attacker-controlled text (user agents, paths). Slack control sequences,
 Discord mentions and Teams markdown cannot ping anyone or inject links.
 

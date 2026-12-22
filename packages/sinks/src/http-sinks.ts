@@ -1,5 +1,6 @@
 /** Sinks built on fetch: they run in Node, Workers, Deno, Bun and Edge. */
 import type { EventSink, TrapEvent } from '@agent-trap/core';
+import { formatEvent, type EventFormat } from './format.js';
 import {
   CHAT_DEFAULTS,
   RateLimiter,
@@ -97,9 +98,14 @@ export interface WebhookSinkOptions extends BaseSinkOptions {
   /** Sign deliveries with HMAC-SHA256 (recommended). */
   secret?: string;
   headers?: Record<string, string>;
+  /** raw (default), ecs or ocsf. */
+  format?: EventFormat;
+  /** This sensor's name in the record (observer). */
+  sensor?: string;
+  version?: string;
 }
 
-/** POSTs the raw event JSON. Default: all alert events. */
+/** POSTs the event as JSON (raw, ECS or OCSF). Default: all alert events. */
 export function webhookSink(opts: WebhookSinkOptions): EventSink {
   return httpSink(
     'webhook',
@@ -107,7 +113,12 @@ export function webhookSink(opts: WebhookSinkOptions): EventSink {
     opts,
     { maxPerMinute: 600, filter: { types: ['alert'] } },
     async (e) => {
-      const rawBody = JSON.stringify({ source: 'agent-trap', ...e });
+      const rawBody = JSON.stringify(
+        formatEvent(e, opts.format, {
+          ...(opts.sensor ? { sensor: opts.sensor } : {}),
+          ...(opts.version ? { version: opts.version } : {}),
+        }),
+      );
       const headers: Record<string, string> = { ...(opts.headers ?? {}) };
       if (opts.secret) {
         const ts = String(Math.floor(Date.now() / 1000));

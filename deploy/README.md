@@ -207,6 +207,8 @@ OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318
 AGENT_TRAP_SYSLOG_URL=udp://syslog.internal:514
 AGENT_TRAP_EVENTS_FILE=/data/events.jsonl
 AGENT_TRAP_DASHBOARD_URL=https://agent-trap-admin.internal    # adds links to chat alerts
+AGENT_TRAP_EVENTS_FORMAT=ecs        # webhook, syslog and file in ECS or OCSF (default raw)
+AGENT_TRAP_SENSOR_NAME=zrh-1        # the sensor's name in SIEM records (default: hostname)
 ```
 
 Alert rules are `first-touch`, `high-score`, `canary-reuse`, `injection-capture` and `classified` (AI agent, scanner, human or crawler, with the tool when known). Chat channels only get `classified` for AI agents unless you set `AGENT_TRAP_ALERT_CATEGORIES=ai-agent,scanner`. Chat channels
