@@ -1,6 +1,6 @@
 {
   "name": "@agent-trap/lure",
-  "version": "0.5.9",
+  "version": "0.5.10",
   "description": "Hidden lure links for static sites: lead AI agents to your agent-trap decoy, invisible to people.",
   "license": "Apache-2.0",
   "author": "agent-trap contributors",
