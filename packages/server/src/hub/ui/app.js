@@ -2762,10 +2762,16 @@
             { class: 'page-main' },
             pageHead(
               'Actors',
-              plural(list.length, 'actor', 'actors') +
-                ', ' +
-                cross +
-                ' across sensors. Sessions are tied together when one presents fake credentials handed to another.',
+              h(
+                'span',
+                null,
+                'An actor is one attacker behind several sessions. The trap hands each session ' +
+                  'things no one else gets (fake credentials, hidden links, encoded hints, ticket ' +
+                  'ids); when another session comes back with one, both are the same client, even ' +
+                  'from a new IP, user agent or sensor. Links counts those ties.',
+                h('br'),
+                plural(list.length, 'actor', 'actors') + ', ' + cross + ' across sensors.',
+              ),
             ),
             table(
               [
