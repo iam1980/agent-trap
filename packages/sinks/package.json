@@ -1,6 +1,6 @@
 {
   "name": "@agent-trap/sinks",
-  "version": "0.6.4",
+  "version": "0.6.5",
   "description": "Alert and event sinks for agent-trap: webhook, Slack, Teams, Discord, OTLP (any runtime); syslog and file (Node).",
   "license": "Apache-2.0",
   "author": "agent-trap contributors",

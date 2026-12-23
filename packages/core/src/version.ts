@@ -1,2 +1,2 @@
 // Written by scripts/set-version.mjs: do not edit.
-export const VERSION = '0.6.4';
+export const VERSION = '0.6.5';

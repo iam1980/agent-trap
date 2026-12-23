@@ -1,6 +1,6 @@
 {
   "name": "@agent-trap/core",
-  "version": "0.6.4",
+  "version": "0.6.5",
   "description": "Framework-agnostic engine for agent-trap: deterministic maze, canary tokens, fingerprinting and scoring.",
   "license": "Apache-2.0",
   "author": "agent-trap contributors",
