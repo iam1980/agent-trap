@@ -7,6 +7,14 @@ import { DASHBOARD_HEADERS, authorized, diskUsage, fromBase64 } from '@agent-tra
 import { buildIocs, canariesCsv, iocsCsv, ipsText, stixBundle } from './export.js';
 import { HUB_ASSETS } from './ui/assets.generated.js';
 import { actorGroups, actorId, actorLead, refKey } from './actors.js';
+import {
+  MIN_REQUESTS,
+  SEQ_LEN,
+  normalizePath,
+  operatorGroups,
+  operatorStrength,
+  type OperatorGroup,
+} from './operators.js';
 import { AlertMonitor, compareVersions, newestVersion, SILENT_MS } from './alerts.js';
 import type { IgnoreEntry, OwnMatcher, SensorConfig } from './sensors.js';
 import type { IntelWorker } from './intel.js';
@@ -226,6 +234,84 @@ export function createHubHandler(opts: HubApiOptions) {
         )
       : {};
     return { ...summary, members, intel };
+  }
+
+  /** How far back "likely same operator" looks, and how long one computation is reused. */
+  const OPERATOR_WINDOW_MS = 30 * DAY;
+  const OPERATOR_CACHE_MS = 60_000;
+  let operatorCache: { at: number; groups: OperatorGroup[] } | undefined;
+
+  /**
+   * Sessions that behaved identically (same headers, same walk through the trap, similar
+   * size, started close together), grouped. Inferred, never proof: see operators.ts. Your
+   * own addresses are left out, so your tests never join an attacker's group.
+   */
+  function operators(t: number): OperatorGroup[] {
+    if (operatorCache && t - operatorCache.at < OPERATOR_CACHE_MS) return operatorCache.groups;
+    const own = ownOf();
+    const base = store
+      .operatorCandidates(t - OPERATOR_WINDOW_MS, MIN_REQUESTS)
+      .filter((c) => !own(c.ip, [c.createdAt, c.lastSeen]));
+    // Only fingerprints seen at least twice need their paths read.
+    const seen = new Map<string, number>();
+    for (const c of base) seen.set(c.fingerprint, (seen.get(c.fingerprint) ?? 0) + 1);
+    const cands = base
+      .filter((c) => (seen.get(c.fingerprint) ?? 0) > 1)
+      .map((c) => ({
+        ...c,
+        sequence: store.requestPaths(c.sensor, c.id, SEQ_LEN).map(normalizePath),
+      }));
+    const groups = operatorGroups(cands);
+    operatorCache = { at: t, groups };
+    return groups;
+  }
+
+  /** ISP or network of an address, from intel already fetched (never triggers a lookup). */
+  function networkOf(ip: string): string | null {
+    for (const r of store.intelFor(ip)) {
+      const d = r.data;
+      if (typeof d.isp === 'string' && d.isp) return d.isp;
+      if (typeof d.asName === 'string' && d.asName) return d.asName;
+    }
+    return null;
+  }
+
+  function operatorOut(g: OperatorGroup) {
+    const members = g.members
+      .map((m) => store.getSession(m.sensor, m.id))
+      .filter((s): s is StoredSession => !!s);
+    const ips = [...new Set(members.map((m) => m.ip).filter((x): x is string => !!x))];
+    const networks = [
+      ...new Set(
+        ips
+          .slice(0, 20)
+          .map(networkOf)
+          .filter((x): x is string => !!x),
+      ),
+    ];
+    return {
+      id: g.id,
+      basis: 'behaviour' as const,
+      ...operatorStrength(
+        members.map((m) => ({
+          category: m.category,
+          ip: m.ip,
+          userAgent: typeof m.summary.userAgent === 'string' ? m.summary.userAgent : '',
+          createdAt: m.createdAt,
+        })),
+      ),
+      fingerprint: g.fingerprint,
+      similarity: g.similarity,
+      firstStart: g.firstStart,
+      lastStart: g.lastStart,
+      lastSeen: Math.max(...members.map((m) => m.lastSeen)),
+      sensors: [...new Set(members.map((m) => m.sensor))],
+      ips: ips.length,
+      networks,
+      tokens: members.reduce((a, m) => a + m.tokens, 0),
+      ...actorLead(members),
+      members: members.sort((a, b) => a.createdAt - b.createdAt).map(out),
+    };
   }
 
   /**
@@ -477,6 +563,26 @@ export function createHubHandler(opts: HubApiOptions) {
           : null,
         linked,
         links: group?.links ?? [],
+        operator: (() => {
+          const g = operators(now()).find((x) => x.members.some((y) => refKey(y) === refKey(me)));
+          if (!g) return null;
+          const ms = g.members
+            .map((x) => store.getSession(x.sensor, x.id))
+            .filter((x): x is StoredSession => !!x)
+            .map((x) => ({
+              category: x.category,
+              ip: x.ip,
+              userAgent: typeof x.summary.userAgent === 'string' ? x.summary.userAgent : '',
+              createdAt: x.createdAt,
+            }));
+          return {
+            id: g.id,
+            size: g.members.length,
+            similarity: g.similarity,
+            basis: 'behaviour',
+            ...operatorStrength(ms),
+          };
+        })(),
         // Someone is looking at this attacker: its address is looked up next.
         intel:
           s.ip && opts.intel
@@ -494,6 +600,7 @@ export function createHubHandler(opts: HubApiOptions) {
       });
     }
     if (path === '/api/actors') return respond(200, actorSummaries());
+    if (path === '/api/operators') return respond(200, operators(now()).map(operatorOut));
     const a = /^\/api\/actors\/(A-[\w-]{1,16})$/.exec(path);
     if (a) {
       const d = actorDetail(a[1]!);

@@ -747,6 +747,32 @@ export class HubStore {
     }));
   }
 
+  /**
+   * Scanner and AI-agent sessions seen since `since` with a header fingerprint and at least
+   * `minRequests` requests: the candidates for "likely same operator" grouping.
+   */
+  operatorCandidates(since: number, minRequests: number) {
+    return (
+      this.db
+        .prepare(
+          "SELECT sensor, id, ip, created_at, last_seen, json_extract(extra, '$.headerFingerprint') AS fp, " +
+            "CAST(json_extract(summary, '$.requestCount') AS INTEGER) AS req FROM sessions " +
+            "WHERE last_seen >= ? AND category IN ('scanner', 'ai-agent') " +
+            "AND json_extract(extra, '$.headerFingerprint') <> '' " +
+            "AND CAST(json_extract(summary, '$.requestCount') AS INTEGER) >= ?",
+        )
+        .all(since, minRequests) as Row[]
+    ).map((r) => ({
+      sensor: String(r.sensor),
+      id: String(r.id),
+      ip: typeof r.ip === 'string' ? r.ip : null,
+      createdAt: Number(r.created_at),
+      lastSeen: Number(r.last_seen),
+      fingerprint: String(r.fp ?? ''),
+      requests: Number(r.req ?? 0),
+    }));
+  }
+
   /** Paths a session requested, oldest first (for a report's examples). */
   requestPaths(sensor: string, id: string, limit: number): string[] {
     return (

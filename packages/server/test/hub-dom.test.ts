@@ -248,6 +248,27 @@ function body(path: string): unknown {
     };
   if (path.startsWith('api/actors/')) return { ...actor, members: [member] };
   if (path.startsWith('api/actors')) return [actor];
+  if (path.startsWith('api/operators'))
+    return [
+      {
+        id: EVIL,
+        basis: 'behaviour',
+        strength: 'operator',
+        reasons: ['ai-agent', EVIL],
+        fingerprint: EVIL,
+        similarity: { min: 0.9, max: 1 },
+        firstStart: now - 104_000,
+        lastStart: now,
+        lastSeen: now,
+        sensors: [EVIL],
+        ips: 2,
+        networks: [EVIL],
+        tokens: 2_600_000,
+        lead: 'ai-agent',
+        using: [EVIL],
+        members: [session, { ...session, id: 'sB', ip: EVIL }],
+      },
+    ];
   if (path.startsWith('api/canaries'))
     return [
       {
@@ -296,6 +317,35 @@ Object.defineProperty(window, 'localStorage', {
 });
 
 const tick = () => new Promise((r) => setTimeout(r, 30));
+
+describe('likely same operator section', () => {
+  it('shows inferred groups apart from actors, labelled as not proven, linking each session', async () => {
+    document.documentElement.innerHTML = page
+      .replace(/<script src="hub.js"><\/script>/, '')
+      .replace(/<link[^>]*>/, '');
+    location.hash = '#/actors';
+    globalThis.fetch = (async (input: string) => {
+      const path = String(input);
+      if (/after=/.test(path)) return new Promise(() => undefined);
+      return new Response(JSON.stringify(body(path)), {
+        headers: { 'content-type': 'application/json' },
+      });
+    }) as typeof fetch;
+    new Function(js)();
+    await tick();
+    const sec = document.querySelector('section.operators')!;
+    expect(sec).toBeTruthy();
+    expect(sec.textContent).toContain('Same behaviour');
+    expect(sec.textContent).toContain('Likely same operator: AI agent, <img src=x onerror=');
+    expect(sec.textContent).toContain('not proven');
+    expect(sec.textContent).toContain('same path 90–100%');
+    expect(sec.textContent).toContain('<img src=x onerror=');
+    expect(sec.querySelectorAll('img, script').length).toBe(0);
+    const links = Array.from(sec.querySelectorAll('a[href]')).map((a) => a.getAttribute('href'));
+    expect(links).toHaveLength(2);
+    for (const l of links) expect(l).toMatch(/^#\/s\//);
+  });
+});
 
 describe('hub console rendering of attacker-controlled data', () => {
   it.each([

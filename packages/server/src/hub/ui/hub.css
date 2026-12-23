@@ -1869,3 +1869,14 @@ th.num .sort {
   color: var(--bad);
   font-weight: 600;
 }
+
+/* Same behaviour (Actors page) */
+.operators {
+  margin-top: 40px;
+}
+.op-strength {
+  font-weight: 600;
+}
+.op-likely {
+  color: var(--accent, inherit);
+}

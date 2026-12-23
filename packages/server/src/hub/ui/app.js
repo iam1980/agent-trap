@@ -229,6 +229,7 @@
 
   var CAT = {
     'ai-agent': 'AI agent',
+    'same-ip': 'same IP',
     scanner: 'Scanner',
     human: 'Human',
     crawler: 'Crawler',
@@ -2550,6 +2551,21 @@
                 d.actor
                   ? h('a', { href: actorHref(d.actor), text: 'Actor ' + str(d.actor) })
                   : null,
+                d.operator
+                  ? h('a', {
+                      href: '#/actors',
+                      title:
+                        'Inferred from identical behaviour (headers, path, size, timing), not proven',
+                      text:
+                        (d.operator.strength === 'operator'
+                          ? 'Likely same operator as '
+                          : 'Same tool and configuration as ') +
+                        plural(num(d.operator.size) - 1, 'other session', 'other sessions') +
+                        ' (' +
+                        str(d.operator.id) +
+                        ')',
+                    })
+                  : null,
                 yoursMark(s.yours),
               ),
               h('h1', { class: 'display ip', text: str(s.ip) || str(s.id) }),
@@ -2750,8 +2766,15 @@
   // --- Actors -------------------------------------------------------------------------------
 
   function actorsView(gen) {
-    api('api/actors')
-      .then(function (list) {
+    Promise.all([
+      api('api/actors'),
+      api('api/operators').catch(function () {
+        return [];
+      }),
+    ])
+      .then(function (res) {
+        var list = res[0];
+        var ops = Array.isArray(res[1]) ? res[1] : [];
         if (gen !== state.gen) return;
         var cross = list.filter(function (a) {
           return a.crossSensor;
@@ -2813,10 +2836,120 @@
               }),
               'No linked sessions yet. Actors appear when a canary issued to one session is used by another.',
             ),
+            operatorsSection(ops),
           ),
         );
       })
       .catch(fail);
+  }
+
+  var OP_MEMBERS = 8;
+  var OP_REASON = {
+    'ai-agent': 'AI agent',
+    'rotating-ua': 'user agent changes between runs',
+    together: 'started within minutes',
+  };
+
+  /** "Likely same operator": inferred from identical behaviour, kept apart from actors. */
+  function operatorsSection(ops) {
+    return h(
+      'section',
+      { class: 'operators', id: 'operators' },
+      h('h2', { text: 'Same behaviour' }),
+      h(
+        'p',
+        { class: 'muted' },
+        'Inferred, not proven: these sessions sent the same headers, walked the trap in ' +
+          'nearly the same order, made a similar number of requests and started within two ' +
+          'days of each other. That proves the same tool with the same configuration; two ' +
+          'people running a stock scanner match too. A group reads as likely one operator ' +
+          'only with more: an AI agent (it picks its own route, so identical routes are one ' +
+          'setup), a repeated IP, a user agent that changes between otherwise identical ' +
+          'runs, or most runs started within minutes of one another.',
+      ),
+      table(
+        [
+          ['Group'],
+          ['Who'],
+          ['Last seen'],
+          ['Evidence'],
+          ['Sensors'],
+          ['Sessions'],
+          ['IPs', 'num'],
+          ['Tokens', 'num'],
+        ],
+        ops.map(function (o) {
+          var members = Array.isArray(o.members) ? o.members : [];
+          var sim = o.similarity || {};
+          var lo = Math.round(num(sim.min) * 100);
+          var hi = Math.round(num(sim.max) * 100);
+          return h(
+            'tr',
+            { class: 'row' },
+            h('td', { class: 'mono nowrap', text: str(o.id) }),
+            h(
+              'td',
+              null,
+              catBadge(
+                o.lead,
+                null,
+                Array.isArray(o.using) && o.using.length
+                  ? '+ ' + o.using.map(str).join(', ')
+                  : null,
+              ),
+            ),
+            h('td', { class: 'nowrap', title: time(o.lastSeen), text: ago(o.lastSeen) }),
+            h(
+              'td',
+              null,
+              h('div', {
+                class: o.strength === 'operator' ? 'op-strength op-likely' : 'op-strength',
+                text:
+                  o.strength === 'operator'
+                    ? 'Likely same operator: ' +
+                      (Array.isArray(o.reasons) ? o.reasons : [])
+                        .map(function (r) {
+                          return OP_REASON[str(r)] || str(r);
+                        })
+                        .join(', ')
+                    : 'Same tool and configuration',
+              }),
+              h('div', {
+                text:
+                  'same path ' +
+                  (lo === hi ? lo + '%' : lo + '–' + hi + '%') +
+                  ', started within ' +
+                  span(num(o.lastStart) - num(o.firstStart)),
+              }),
+              h('div', { class: 'mono muted', text: 'headers ' + str(o.fingerprint) }),
+              Array.isArray(o.networks) && o.networks.length
+                ? h('div', { class: 'muted', text: o.networks.slice(0, 3).map(str).join(' · ') })
+                : null,
+            ),
+            h('td', null, (o.sensors || []).map(str).join(', ')),
+            h(
+              'td',
+              null,
+              members.slice(0, OP_MEMBERS).map(function (m, i) {
+                return [
+                  i ? ', ' : '',
+                  h('a', {
+                    class: 'mono',
+                    href: sessionHref(m.sensor, m.id),
+                    text: str(m.ip) || str(m.id),
+                  }),
+                ];
+              }),
+              members.length > OP_MEMBERS ? ' + ' + (members.length - OP_MEMBERS) + ' more' : '',
+            ),
+            h('td', { class: 'num', text: num(o.ips) }),
+            h('td', { class: 'num', text: compact(o.tokens) }),
+          );
+        }),
+        'No groups yet. Sessions join one when they behave the same way: same headers, same ' +
+          'walk through the trap, similar size, started close together.',
+      ),
+    );
   }
 
   function median(xs) {
