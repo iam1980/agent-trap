@@ -5,6 +5,8 @@ import { describe, expect, it } from 'vitest';
 
 const dir = resolve(process.cwd(), 'src/hub/ui');
 const html = readFileSync(resolve(dir, 'index.html'), 'utf8');
+// The brand logo is the page's only image; no fetch in the test DOM.
+const page = html.replace(/ src="logo\.png"/, '').replace(/<link rel="icon"[^>]*>/, '');
 const js = readFileSync(resolve(dir, 'app.js'), 'utf8');
 
 const EVIL = '<img src=x onerror="window.__pwned=1"><script>window.__pwned=1</script>';
@@ -311,7 +313,7 @@ describe('hub console rendering of attacker-controlled data', () => {
     '#/settings',
     '#/traffic/x/7',
   ])('renders %s as text, never as markup', async (hash) => {
-    document.documentElement.innerHTML = html
+    document.documentElement.innerHTML = page
       .replace(/<script src="hub.js"><\/script>/, '')
       .replace(/<link[^>]*>/, '');
     location.hash = hash;
@@ -328,7 +330,8 @@ describe('hub console rendering of attacker-controlled data', () => {
     const main = document.getElementById('main')!;
     expect(main.querySelector('.error')?.textContent ?? '').not.toMatch(/Could not load/);
     expect(document.body.textContent).toContain('<img src=x onerror=');
-    expect(document.querySelectorAll('img, script').length).toBe(0);
+    expect(document.querySelectorAll('img:not(.brand-logo), script').length).toBe(0);
+    expect(document.querySelectorAll('img.brand-logo').length).toBe(1);
     // Links only ever point at http(s) or the console's own routes.
     for (const a of Array.from(document.querySelectorAll('a[href]')))
       expect(a.getAttribute('href')).toMatch(/^(#|https?:\/\/|api\/)/);
@@ -341,7 +344,7 @@ describe('hub console rendering of attacker-controlled data', () => {
   });
 
   it('fleet: one instrument per sensor, disk projection and the canary banner', async () => {
-    document.documentElement.innerHTML = html
+    document.documentElement.innerHTML = page
       .replace(/<script src="hub.js"><\/script>/, '')
       .replace(/<link[^>]*>/, '');
     location.hash = '#/';
@@ -389,7 +392,7 @@ describe('hub console rendering of attacker-controlled data', () => {
   });
 
   it('is light by default and remembers the dark choice', async () => {
-    document.documentElement.innerHTML = html
+    document.documentElement.innerHTML = page
       .replace(/<script src="hub.js"><\/script>/, '')
       .replace(/<link[^>]*>/, '');
     window.localStorage.clear();
@@ -404,7 +407,7 @@ describe('hub console rendering of attacker-controlled data', () => {
   });
 
   it('sync monitor: catch-up progress in the sidebar, dashes on a catching-up card', async () => {
-    document.documentElement.innerHTML = html
+    document.documentElement.innerHTML = page
       .replace(/<script src="hub.js"><\/script>/, '')
       .replace(/<link[^>]*>/, '');
     location.hash = '#/';
@@ -454,7 +457,7 @@ describe('hub console rendering of attacker-controlled data', () => {
   });
 
   it('sessions: sortable headers, who chips and search, kept in the address', async () => {
-    document.documentElement.innerHTML = html
+    document.documentElement.innerHTML = page
       .replace(/<script src="hub.js"><\/script>/, '')
       .replace(/<link[^>]*>/, '');
     location.hash = '#/sensor/alpha?sort=constructor&who=__proto__';
@@ -514,7 +517,7 @@ describe('hub console rendering of attacker-controlled data', () => {
   });
 
   it('session page: captures listed, and marked on the request that sent them', async () => {
-    document.documentElement.innerHTML = html
+    document.documentElement.innerHTML = page
       .replace(/<script src="hub.js"><\/script>/, '')
       .replace(/<link[^>]*>/, '');
     location.hash = '#/s/alpha/s1';
@@ -645,7 +648,7 @@ describe('hub console rendering of attacker-controlled data', () => {
   });
 
   it('actor page: sessions listed and linked, readable timeline, all steps on request', async () => {
-    document.documentElement.innerHTML = html
+    document.documentElement.innerHTML = page
       .replace(/<script src="hub.js"><\/script>/, '')
       .replace(/<link[^>]*>/, '');
     location.hash = '#/actors/A-1';

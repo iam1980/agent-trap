@@ -83,7 +83,9 @@ function respond(
   type = 'application/json; charset=utf-8',
   extra: Record<string, string> = {},
 ): Response {
-  return new Response(typeof body === 'string' ? body : JSON.stringify(body, null, 2), {
+  const payload =
+    typeof body === 'string' || body instanceof Uint8Array ? body : JSON.stringify(body, null, 2);
+  return new Response(payload as BodyInit, {
     status,
     headers: {
       'content-type': type,
@@ -128,7 +130,8 @@ export function createAdminHandler(trap: AgentTrap, opts: AdminHandlerOptions = 
       (path === '/' ||
         path === '/index.html' ||
         path === '/dashboard.js' ||
-        path === '/dashboard.css')
+        path === '/dashboard.css' ||
+        path === '/logo.png')
     ) {
       const asset = dashboardAsset(path === '/' ? 'index.html' : path.slice(1));
       if (asset) return respond(200, asset.body, asset.type, DASHBOARD_HEADERS);

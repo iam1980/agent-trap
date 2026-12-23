@@ -3,7 +3,7 @@
  * console; everything is read-only. Sensor tokens never leave the hub.
  */
 import { dirname } from 'node:path';
-import { DASHBOARD_HEADERS, authorized, diskUsage } from '@agent-trap/core';
+import { DASHBOARD_HEADERS, authorized, diskUsage, fromBase64 } from '@agent-trap/core';
 import { buildIocs, canariesCsv, iocsCsv, ipsText, stixBundle } from './export.js';
 import { HUB_ASSETS } from './ui/assets.generated.js';
 import { actorGroups, actorId, actorLead, refKey } from './actors.js';
@@ -39,6 +39,7 @@ const ASSET_TYPES: Record<string, string> = {
   'index.html': 'text/html; charset=utf-8',
   'hub.js': 'text/javascript; charset=utf-8',
   'hub.css': 'text/css; charset=utf-8',
+  'logo.png': 'image/png',
 };
 
 function respond(status: number, body: unknown, extra: Record<string, string> = {}): Response {
@@ -271,9 +272,14 @@ export function createHubHandler(opts: HubApiOptions) {
 
     const asset = path === '/' ? 'index.html' : path.slice(1);
     if (ASSET_TYPES[asset] && HUB_ASSETS[asset] !== undefined)
-      return new Response(HUB_ASSETS[asset], {
-        headers: { 'content-type': ASSET_TYPES[asset]!, ...DASHBOARD_HEADERS },
-      });
+      return new Response(
+        ASSET_TYPES[asset]!.startsWith('image/')
+          ? (fromBase64(HUB_ASSETS[asset]!) as BodyInit)
+          : HUB_ASSETS[asset],
+        {
+          headers: { 'content-type': ASSET_TYPES[asset]!, ...DASHBOARD_HEADERS },
+        },
+      );
 
     const num = (k: string, d: number, max: number) => {
       const v = Math.floor(Number(url.searchParams.get(k) ?? d));

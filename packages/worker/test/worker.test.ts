@@ -172,6 +172,15 @@ describe('Worker dashboard (in workerd)', () => {
         headers: { authorization: `Basic ${btoa(`x:${token}`)}` },
       });
       expect(await page.text()).toContain('dashboard.js');
+      const logo = await on.dispatchFetch(`https://site.test${path}/logo.png`, {
+        headers: { authorization: `Basic ${btoa(`x:${token}`)}` },
+      });
+      expect(logo.headers.get('content-type')).toBe('image/png');
+      expect([...new Uint8Array(await logo.arrayBuffer()).slice(0, 4)]).toEqual([
+        0x89, 0x50, 0x4e, 0x47,
+      ]);
+      // Behind the password like the rest: the logo must never give the trap away.
+      expect((await on.dispatchFetch(`https://site.test${path}/logo.png`)).status).toBe(401);
     } finally {
       await on.dispose();
     }

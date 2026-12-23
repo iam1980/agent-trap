@@ -308,6 +308,11 @@ describe('fleet hub', { timeout: 20_000 }, () => {
     expect(await page.text()).toContain('<script src="hub.js"></script>');
     const js = await (await fetch(h.url + 'hub.js')).text();
     expect(js).not.toMatch(/innerHTML|outerHTML|insertAdjacentHTML|document\.write/);
+    const logo = await fetch(h.url + 'logo.png');
+    expect(logo.headers.get('content-type')).toBe('image/png');
+    expect([...new Uint8Array(await logo.arrayBuffer()).slice(0, 4)]).toEqual([
+      0x89, 0x50, 0x4e, 0x47,
+    ]);
     expect((await fetch(h.url + 'api/fleet', { method: 'POST' })).status).toBe(405);
     await expect(
       startHub({ dir: mkdtempSync(join(tmpdir(), 'h-')), host: '0.0.0.0', port: 0 }),

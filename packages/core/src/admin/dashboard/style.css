@@ -165,6 +165,10 @@ textarea:focus-visible {
 .brand:hover {
   color: var(--text);
 }
+.brand-logo {
+  display: block;
+  flex: none;
+}
 .nav-link {
   display: flex;
   align-items: center;

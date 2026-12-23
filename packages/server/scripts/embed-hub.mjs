@@ -12,6 +12,8 @@ const assets = {
     readFileSync(new URL('style.css', dash), 'utf8') +
     '\n/* ---- hub ---- */\n' +
     readFileSync(new URL('hub.css', ui), 'utf8'),
+  // Base64 (the module holds strings); the API decodes it. Favicon and sidebar logo.
+  'logo.png': readFileSync(new URL('logo.png', dash)).toString('base64'),
 };
 writeFileSync(
   new URL('assets.generated.ts', ui),

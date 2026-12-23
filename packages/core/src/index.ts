@@ -68,7 +68,7 @@ export type { PersistedState } from './node.js';
 export { createAdminHandler, authorized, defaultDashboardPath } from './admin/handler.js';
 export type { AdminHandler, AdminHandlerOptions } from './admin/handler.js';
 export { Metrics } from './admin/metrics.js';
-export { DASHBOARD_HEADERS, dashboardAsset } from './admin/assets.js';
+export { DASHBOARD_HEADERS, dashboardAsset, fromBase64 } from './admin/assets.js';
 export { bootstrap } from './bootstrap.js';
 export type { Bootstrapped, BootstrapOptions } from './bootstrap.js';
 export {

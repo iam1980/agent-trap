@@ -4,12 +4,24 @@ export const DASHBOARD_TYPES: Record<string, string> = {
   'index.html': 'text/html; charset=utf-8',
   'dashboard.js': 'text/javascript; charset=utf-8',
   'dashboard.css': 'text/css; charset=utf-8',
+  'logo.png': 'image/png',
 };
 
-export function dashboardAsset(name: string): { body: string; type: string } | undefined {
+/** Decode a base64 asset (any runtime). */
+export function fromBase64(b64: string): Uint8Array {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+export function dashboardAsset(
+  name: string,
+): { body: string | Uint8Array; type: string } | undefined {
   const body = ASSETS[name];
   const type = DASHBOARD_TYPES[name];
-  return body !== undefined && type ? { body, type } : undefined;
+  if (body === undefined || !type) return undefined;
+  return { body: type.startsWith('image/') ? fromBase64(body) : body, type };
 }
 
 /** Strict CSP: only same-origin script/style/fetch; nothing inline, no framing. */

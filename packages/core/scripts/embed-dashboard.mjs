@@ -1,4 +1,4 @@
-// Embeds src/admin/dashboard/{index.html,app.js,style.css} into a TS module so both the
+// Embeds src/admin/dashboard/{index.html,app.js,style.css} and logo.png into a TS module so both the
 // npm build and the single-file container bundle carry the dashboard.
 import { readFileSync, writeFileSync } from 'node:fs';
 
@@ -7,6 +7,8 @@ const assets = {
   'index.html': readFileSync(new URL('index.html', dir), 'utf8'),
   'dashboard.js': readFileSync(new URL('app.js', dir), 'utf8'),
   'dashboard.css': readFileSync(new URL('style.css', dir), 'utf8'),
+  // Base64 (the module holds strings); the handler decodes it. Favicon and sidebar logo.
+  'logo.png': readFileSync(new URL('logo.png', dir)).toString('base64'),
 };
 writeFileSync(
   new URL('assets.generated.ts', dir),
