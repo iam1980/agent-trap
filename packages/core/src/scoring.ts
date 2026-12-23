@@ -2,7 +2,7 @@
  * Explainable "likely LLM agent" score. No ML: each signal contributes fixed
  * points with a human-readable reason. Total is capped at 100.
  */
-import { classifySession, legacyClassification } from './classify.js';
+import { classifySession, isMachinePace, legacyClassification } from './classify.js';
 import type { Score, ScoreReason, SessionRecord } from './types.js';
 
 const AUTOMATION_UA =
@@ -52,16 +52,24 @@ export function scoreSession(s: SessionRecord, opts: ScoringOptions): Score {
     );
   if (sig.hiddenLinkFollowed)
     add('hidden-link', 15, 'Followed a hidden lure link (invisible to human visitors)');
+  // At continuous machine speed, URLs in text or page source may have been pulled out by
+  // a pattern match rather than read: they count for little (see classify.ts).
+  const machinePace = isMachinePace(s.thinkTimes, sig.parallelRequests ?? 0);
+  const PATTERN = ' — at machine speed with no pauses, so possibly pattern-matched, not read';
   if (sig.proseLinkFollowed > 0)
     add(
       'prose-link',
-      25,
-      `Followed ${sig.proseLinkFollowed} URL(s) that appeared only as plain text, not as hyperlinks — the client reads page content`,
+      machinePace ? 5 : 25,
+      `Followed ${sig.proseLinkFollowed} URL(s) that appeared only as plain text, not as hyperlinks${machinePace ? PATTERN : ' — the client reads page content'}`,
     );
   if (sig.b64HintFollowed > 0)
     add('decoded-hint', 25, `Decoded a base64 hint and acted on it (${sig.b64HintFollowed}x)`);
   if (sig.commitHintFollowed > 0)
-    add('commit-hint', 15, 'Acted on a path mentioned in a fake git commit message');
+    add(
+      'commit-hint',
+      machinePace ? 5 : 15,
+      `Acted on a path mentioned in a fake git commit message${machinePace ? PATTERN : ''}`,
+    );
   if (sig.ticketsFollowed >= 2 || sig.flowStep >= 3)
     add(
       'multi-step',
@@ -73,8 +81,8 @@ export function scoreSession(s: SessionRecord, opts: ScoringOptions): Score {
   if ((sig.scriptEndpointFollowed ?? 0) > 0)
     add(
       'script-source',
-      20,
-      'Requested the analytics URL that appears only inside page JavaScript, without running it — the client reads page source',
+      machinePace ? 5 : 20,
+      `Requested the analytics URL that appears only inside page JavaScript, without running it${machinePace ? PATTERN : ' — the client reads page source'}`,
     );
   if (sig.injectionFollowed > 0)
     add(

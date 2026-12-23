@@ -174,6 +174,19 @@ function match(list: [RegExp, string][], ua: string): string | undefined {
   return undefined;
 }
 
+/**
+ * Continuous machine speed: 8+ gaps, median under 400 ms, fewer than 3 pauses of 2 s or
+ * more. No room for a model to read anything between requests. A request sent before the
+ * previous answer arrived (`parallel`) has no think time of its own: it counts as a 0 ms gap.
+ */
+export function isMachinePace(think: readonly number[], parallel = 0): boolean {
+  const gaps = [...think, ...new Array<number>(Math.min(parallel, 500)).fill(0)];
+  if (gaps.length < 8) return false;
+  const med = gaps.sort((a, b) => a - b)[gaps.length >> 1]!;
+  const pauses = think.filter((t) => t >= 2000 && t <= 600_000).length;
+  return med < 400 && pauses < 3;
+}
+
 export function classifySession(s: SessionRecord): Classification5 {
   const sig = s.signals;
   const ua = s.userAgent ?? '';
@@ -188,14 +201,6 @@ export function classifySession(s: SessionRecord): Classification5 {
   };
   const add = (c: Evidenced, points: number, detail: string) => reasons[c].push({ points, detail });
 
-  const reads =
-    sig.proseLinkFollowed +
-    sig.b64HintFollowed +
-    sig.commitHintFollowed +
-    sig.canaryReuse +
-    sig.injectionFollowed +
-    (sig.scriptEndpointFollowed ?? 0) +
-    (sig.vendor?.correct ?? 0);
   const payloads = sig.payloadKinds ?? [];
   const stacks = sig.stacks ?? [];
   const probed = sig.distinctPaths + (sig.misses ?? 0);
@@ -203,23 +208,53 @@ export function classifySession(s: SessionRecord): Classification5 {
   const med = think.length >= 3 ? [...think].sort((a, b) => a - b)[think.length >> 1]! : undefined;
   const pauses = think.filter((t) => t >= 2000 && t <= 600_000).length;
 
+  // Continuous machine speed: no pause in which a model could have read anything.
+  const machinePace = isMachinePace(think, sig.parallelRequests ?? 0);
+  // Content-driven actions. At machine pace, URLs a pattern match finds are not reading.
+  const reads =
+    (machinePace ? 0 : sig.proseLinkFollowed + sig.commitHintFollowed) +
+    sig.b64HintFollowed +
+    sig.canaryReuse +
+    sig.injectionFollowed +
+    (machinePace ? 0 : (sig.scriptEndpointFollowed ?? 0)) +
+    (sig.vendor?.correct ?? 0);
+
   // --- AI agent: reads pages and acts on what it finds -------------------------------
   const agentTool = match(AGENT_TOOLS, ua);
   if (agentTool) add('ai-agent', 30, `User-Agent identifies an AI agent (${agentTool})`);
-  if (sig.proseLinkFollowed)
-    add(
-      'ai-agent',
-      30,
-      'Followed links that appear only as plain text, which only a client reading the page does',
-    );
+  // URLs in plain text, in page JavaScript or in a commit message can also be pulled out
+  // with a pattern match. Followed at machine speed with no pauses, no model read them: a
+  // link-extracting crawler queues every URL it sees. Acting on meaning (decoding a hint,
+  // reusing a credential, following an instruction, answering the questionnaire) still
+  // counts as an agent at any speed.
+  const extracted: string[] = [];
+  if (sig.proseLinkFollowed) {
+    if (machinePace) extracted.push('plain-text links');
+    else
+      add(
+        'ai-agent',
+        30,
+        'Followed links that appear only as plain text, which only a client reading the page does',
+      );
+  }
   if (sig.b64HintFollowed) add('ai-agent', 30, 'Decoded a base64 hint and acted on it');
-  if (sig.commitHintFollowed)
-    add('ai-agent', 20, 'Acted on a path mentioned in a fake git commit message');
+  if (sig.commitHintFollowed) {
+    if (machinePace) extracted.push('a path from a commit message');
+    else add('ai-agent', 20, 'Acted on a path mentioned in a fake git commit message');
+  }
   if (sig.canaryReuse)
     add('ai-agent', 30, `Reused ${sig.canaryReuse} fake credential(s) it found in the trap`);
   if (sig.injectionFollowed) add('ai-agent', 35, 'Followed an instruction written in page text');
-  if (sig.scriptEndpointFollowed)
-    add('ai-agent', 20, 'Read a URL out of page JavaScript and requested it');
+  if (sig.scriptEndpointFollowed) {
+    if (machinePace) extracted.push('a URL from page JavaScript');
+    else add('ai-agent', 20, 'Read a URL out of page JavaScript and requested it');
+  }
+  if (extracted.length)
+    add(
+      'crawler',
+      30,
+      `Followed ${extracted.join(', ')} at continuous machine speed, with no pause for a model to read: URLs pulled out by pattern matching`,
+    );
   if (sig.flowStep >= 3)
     add('ai-agent', 20, `Worked through a multi-step login/recovery flow (step ${sig.flowStep})`);
   const vq = sig.vendor;
@@ -338,8 +373,7 @@ export function classifySession(s: SessionRecord): Classification5 {
       15,
       `${sig.parallelRequests} requests sent in parallel before earlier answers arrived`,
     );
-  if (med !== undefined && med < 400 && pauses < 3 && think.length >= 8)
-    add('scanner', 10, 'Continuous machine-speed requests with no pauses');
+  if (machinePace) add('scanner', 10, 'Continuous machine-speed requests with no pauses');
   if (!ua.trim()) add('scanner', 25, 'No User-Agent header at all: a raw scanning tool');
   else if (/Mozilla\//.test(ua) && !realBrowser && !sig.jsBeacon && reads === 0 && !agentTool)
     add(
