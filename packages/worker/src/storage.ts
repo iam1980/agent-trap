@@ -127,6 +127,15 @@ export class D1Storage implements TrapStorage {
     return { epoch: meta?.v ?? '', cursor, changes, more, remaining };
   }
 
+  /** The epoch is random, made with the database and kept in it. */
+  async installId(): Promise<string> {
+    await this.init();
+    const row = await this.db
+      .prepare("SELECT v FROM at_meta WHERE k = 'epoch'")
+      .first<{ v: string }>();
+    return row?.v ?? '';
+  }
+
   async findSessionByTag(tag: string) {
     await this.init();
     const row = await this.db
@@ -242,6 +251,15 @@ export class KVStorage implements TrapStorage {
     summary.userAgent = summary.userAgent.slice(0, 200);
     await this.put(`s:${s.id}`, JSON.stringify(s), summary);
     await this.put(`t:${s.tag}`, s.id);
+  }
+
+  /** KV has no atomic create: isolates racing on the very first request may briefly differ. */
+  async installId(): Promise<string> {
+    const found = await this.kv.get('install', 'text');
+    if (found) return found;
+    const id = newEpoch();
+    await this.kv.put('install', id); // no expiry: it outlives the retention window
+    return id;
   }
 
   async findSessionByTag(tag: string) {

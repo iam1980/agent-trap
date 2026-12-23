@@ -157,6 +157,7 @@ describe('SqliteStorage change feed persistence', () => {
     await s2.putSession(rec('x', 'xxxxxxxx', 3, 0));
     const again = await s2.listChanges!(after.cursor, 10);
     expect(again.epoch).toBe(first.epoch);
+    expect(await s2.installId!()).toBe(first.epoch); // session ids stay stable across restarts
     expect(again.changes.map((c) => c.id)).toEqual(['x']);
     expect(again.changes[0]!.rev).toBeGreaterThan(after.cursor);
     s2.close();

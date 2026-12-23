@@ -22,6 +22,11 @@ export const configSchema = z
      * restart, so set this in production.
      */
     secret: z.string().min(16).optional(),
+    /**
+     * What tells this trap apart from others with the same secret. By default the storage
+     * keeps a random one; set it only for traps that share a secret and have no storage.
+     */
+    installId: z.string().min(1).max(128).optional(),
     persona: z.enum(PERSONAS).default('saas'),
     /** Product name shown in fake pages. */
     siteName: z.string().min(1).optional(),
@@ -216,6 +221,7 @@ export function applyEnvOverrides(
   const bool = (v: string) => /^(1|true|yes|on)$/i.test(v);
   const aliases: Record<string, [string[], (v: string) => unknown]> = {
     AGENT_TRAP_SECRET: [['secret'], String],
+    AGENT_TRAP_INSTALL_ID: [['installId'], String],
     AGENT_TRAP_PERSONA: [['persona'], String],
     AGENT_TRAP_SITE_NAME: [['siteName'], String],
     AGENT_TRAP_DOMAIN: [['domain'], String],
@@ -259,7 +265,7 @@ function collectKeys(obj: unknown, acc = new Map<string, string>()): Map<string,
       collectKeys(v, acc);
     }
   }
-  for (const k of ['secret', 'siteName']) acc.set(k.toLowerCase(), k);
+  for (const k of ['secret', 'installId', 'siteName']) acc.set(k.toLowerCase(), k);
   return acc;
 }
 

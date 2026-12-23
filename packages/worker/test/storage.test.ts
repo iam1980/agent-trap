@@ -87,6 +87,12 @@ describe.each<[string, () => TrapStorage]>([
     expect(ids).not.toContain(`${p}x`);
   });
 
+  it('keeps one install id, shared by every instance on the same store', async () => {
+    const id = await make().installId!();
+    expect(id).toMatch(/^[0-9a-f]{16}$/);
+    expect(await make().installId!()).toBe(id);
+  });
+
   it('stores canaries and lists them per session', async () => {
     const s = make();
     await s.putCanary({

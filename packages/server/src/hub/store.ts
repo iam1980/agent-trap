@@ -86,8 +86,8 @@ CREATE TABLE IF NOT EXISTS events (
   category TEXT,
   data TEXT NOT NULL
 );
--- Keyed by sensor too: with a fleet-wide secret, one visitor (same IP and user agent)
--- gets the same session id, and so the same canaries, on every trap.
+-- Keyed by sensor too: traps before 0.6.5 with a shared secret gave one visitor (same IP
+-- and user agent) the same session id, and so the same canaries, on every trap.
 CREATE TABLE IF NOT EXISTS canaries (
   core TEXT NOT NULL,
   sensor TEXT NOT NULL,
@@ -385,6 +385,14 @@ function sessionFilter(opts: SessionQuery) {
   return { where: where.length ? `WHERE ${where.join(' AND ')}` : '', args };
 }
 
+/**
+ * A canary counts as carried from another sensor only if the sensor where it was presented
+ * did not issue it as well. Traps before 0.6.5 gave the same visitor the same canary on
+ * every trap, so using one where it was found looked like reuse across traps.
+ */
+const CARRIED =
+  '(c.sensor = m.sensor OR NOT EXISTS (SELECT 1 FROM canaries own WHERE own.core = m.core AND own.sensor = m.sensor))';
+
 export class HubStore {
   readonly db: DatabaseSync;
   private readonly st: Record<string, StatementSync>;
@@ -424,6 +432,7 @@ export class HubStore {
     );
     if (!cols.includes('last_contact'))
       this.db.exec('ALTER TABLE sensor_state ADD COLUMN last_contact INTEGER');
+    this.dropFalseReuse();
     const p = (sql: string) => this.db.prepare(sql);
     this.st = {
       getState: p('SELECT * FROM sensor_state WHERE name = ?'),
@@ -474,14 +483,40 @@ export class HubStore {
       putMarker: p('INSERT OR IGNORE INTO markers (core, sensor, session) VALUES (?, ?, ?)'),
       links: p(
         'SELECT c.core, c.kind, c.issued_at, c.sensor AS i_sensor, c.session AS i_session, m.sensor AS s_sensor, m.session AS s_session ' +
-          'FROM markers m JOIN canaries c ON c.core = m.core WHERE NOT (c.sensor = m.sensor AND c.session = m.session)',
+          'FROM markers m JOIN canaries c ON c.core = m.core WHERE NOT (c.sensor = m.sensor AND c.session = m.session) ' +
+          `AND ${CARRIED}`,
       ),
       newLinks: p(
         'SELECT c.core, c.kind, c.issued_at, c.sensor AS i_sensor, c.session AS i_session, m.sensor AS s_sensor, m.session AS s_session ' +
-          'FROM markers m JOIN canaries c ON c.core = m.core WHERE m.notified = 0 AND NOT (c.sensor = m.sensor AND c.session = m.session)',
+          'FROM markers m JOIN canaries c ON c.core = m.core WHERE m.notified = 0 AND NOT (c.sensor = m.sensor AND c.session = m.session) ' +
+          `AND ${CARRIED}`,
       ),
       notify: p('UPDATE markers SET notified = 1 WHERE core = ? AND sensor = ? AND session = ?'),
     };
+  }
+
+  /**
+   * Remove recorded cross-sensor reuse (feed events and alert history) of canaries that the
+   * presenting sensor had issued itself: false alarms from hubs before 0.6.5 (see CARRIED).
+   */
+  private dropFalseReuse(): void {
+    this.db.exec('BEGIN');
+    try {
+      this.db.exec(
+        "DELETE FROM events WHERE type = 'canary.reused' AND json_extract(data, '$.crossSensor') = 1 " +
+          'AND EXISTS (SELECT 1 FROM canaries c WHERE c.sensor = events.sensor ' +
+          "AND c.core = json_extract(events.data, '$.core'))",
+      );
+      // Alert keys are canary:<core, 16 characters>:<sensor>:<session> (alerts.ts).
+      this.db.exec(
+        "DELETE FROM alerts WHERE type = 'canary' AND EXISTS (SELECT 1 FROM canaries c " +
+          'WHERE c.sensor = alerts.sensor AND c.core = substr(alerts.key, 8, 16))',
+      );
+      this.db.exec('COMMIT');
+    } catch (e) {
+      this.db.exec('ROLLBACK');
+      throw e;
+    }
   }
 
   close(): void {

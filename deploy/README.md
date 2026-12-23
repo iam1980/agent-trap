@@ -162,7 +162,9 @@ the password). It refuses to start on a non-loopback address without one.
 
 To link actors across traps, give every trap the same `AGENT_TRAP_SECRET`. A trap that sees a
 credential issued by another one keeps it aside (it is not scored locally), and the hub joins the
-two sessions when it has seen both sides.
+two sessions when it has seen both sides. The secret is shared, the credentials are not: each trap
+keeps a random install id with its data, so the same visitor gets different ones on each trap.
+Traps without persistent storage have no such id: set a different `AGENT_TRAP_INSTALL_ID` on each.
 
 ## Client IPs
 

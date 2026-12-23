@@ -183,6 +183,8 @@ export class AgentTrap {
   private readonly sleep: (ms: number) => Promise<void>;
   private readonly random: () => number;
   private readonly siteName: string;
+  /** Resolved install id (see `sessionId`). */
+  private install: string | undefined;
   /** ip|ua → time robots.txt was fetched (bounded). */
   private readonly robotsSeen = new Map<string, number>();
 
@@ -1068,6 +1070,19 @@ export class AgentTrap {
     }
   }
 
+  /**
+   * Session id of a visitor without a cookie. Everything a session is given (canaries,
+   * links, page content) derives from it, so it must differ per trap: with only the shared
+   * secret in it, one visitor got the same credentials on every trap of a fleet, which
+   * looked like reuse across traps and let an attacker link the traps.
+   */
+  private async sessionId(key: string, now: number): Promise<string> {
+    this.install ??= this.config.installId ?? (await this.storage.installId?.()) ?? '';
+    const bucket = Math.floor(now / this.config.limits.maxSessionAgeMs);
+    const trap = this.install ? `|${this.install}` : '';
+    return `s${hmacHex(this.secret, `sid|${key}|${bucket}${trap}`).slice(0, 23)}`;
+  }
+
   private async resolveSession(
     req: Request,
     meta: RequestMeta,
@@ -1098,8 +1113,7 @@ export class AgentTrap {
     const fallbackKey = rotation?.rotating ? `rot|${meta.ip}` : `${meta.ip}|${ua}`;
     if (!session) {
       identifiedBy = 'ip-ua';
-      const bucket = Math.floor(now / this.config.limits.maxSessionAgeMs);
-      const id = `s${hmacHex(this.secret, `sid|${fallbackKey}|${bucket}`).slice(0, 23)}`;
+      const id = await this.sessionId(fallbackKey, now);
       session = await this.storage.getSession(id);
       if (session && now - session.createdAt > this.config.limits.maxSessionAgeMs)
         session = undefined;
@@ -1108,8 +1122,7 @@ export class AgentTrap {
     let isNew = false;
     if (!session) {
       isNew = true;
-      const bucket = Math.floor(now / this.config.limits.maxSessionAgeMs);
-      const id = `s${hmacHex(this.secret, `sid|${fallbackKey}|${bucket}`).slice(0, 23)}`;
+      const id = await this.sessionId(fallbackKey, now);
       session = this.newSession(id, meta, ua, req, now);
     }
     if (rotation) {

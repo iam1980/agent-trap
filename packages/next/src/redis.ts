@@ -5,6 +5,7 @@
  *   new RedisRestStorage({ url: process.env.UPSTASH_REDIS_REST_URL!, token: process.env.UPSTASH_REDIS_REST_TOKEN! })
  */
 import {
+  newEpoch,
   summarize,
   type CanaryRecord,
   type SessionRecord,
@@ -69,6 +70,16 @@ export class RedisRestStorage implements TrapStorage {
     if (Math.random() < 0.02)
       cmds.push(['ZREMRANGEBYSCORE', `${this.p}idx`, '-inf', s.lastSeenAt - this.ttl * 1000]);
     await this.pipeline(cmds);
+  }
+
+  async installId(): Promise<string> {
+    const key = `${this.p}install`;
+    // NX: the first instance wins, every other one reads its id. No expiry.
+    const [, id] = await this.pipeline([
+      ['SET', key, newEpoch(), 'NX'],
+      ['GET', key],
+    ]);
+    return String(id ?? '');
   }
 
   async findSessionByTag(tag: string) {

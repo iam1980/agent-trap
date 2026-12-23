@@ -30,6 +30,13 @@ export interface TrapStorage {
    * so a reader that keeps the returned cursor never misses or repeats a write.
    */
   listChanges?(after: number, limit: number): Promise<ChangeFeedPage>;
+  /**
+   * Optional random id of this store, created once and kept with the data. It goes into
+   * session ids, so traps that share a secret still hand out different canaries to the
+   * same visitor. Replicas of one trap share a store, and so the id. In-memory storage has
+   * none (instances would disagree about a visitor): set `installId` there if needed.
+   */
+  installId?(): Promise<string>;
 }
 
 /** Random id for a store's change feed (any runtime). */

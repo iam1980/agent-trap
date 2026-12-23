@@ -189,6 +189,11 @@ export class SqliteStorage implements TrapStorage {
     return { epoch: this.epoch, cursor, changes, more, remaining };
   }
 
+  /** The epoch is random, made with the database and kept in it. */
+  async installId(): Promise<string> {
+    return this.epoch;
+  }
+
   async findSessionByTag(tag: string): Promise<string | undefined> {
     const row = this.st.byTag!.get(tag) as { id: string } | undefined;
     return row?.id;

@@ -16,6 +16,7 @@ function fakeUpstash(token: string) {
       case 'GET':
         return kv.get(a[0]!) ?? null;
       case 'SET':
+        if (a.includes('NX') && kv.has(a[0]!)) return null;
         kv.set(a[0]!, a[1]!);
         return 'OK';
       case 'MGET':
@@ -117,6 +118,14 @@ describe('RedisRestStorage', () => {
     });
     expect((await s.getCanary('C1'))?.kind).toBe('api_key');
     expect((await s.listCanaries('a')).map((c) => c.core)).toEqual(['C1', 'C2']);
+  });
+
+  it('keeps one install id for every instance on the same database and prefix', async () => {
+    const id = (prefix: string) => new RedisRestStorage({ url, token: 'tok', prefix }).installId();
+    const first = await id('i1:');
+    expect(first).toMatch(/^[0-9a-f]{16}$/);
+    expect(await id('i1:')).toBe(first);
+    expect(await id('i2:')).not.toBe(first);
   });
 
   it('surfaces auth errors', async () => {

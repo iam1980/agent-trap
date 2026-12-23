@@ -494,6 +494,72 @@ describe('hub ignore list (your own addresses)', { timeout: 20_000 }, () => {
   });
 });
 
+describe('the same visitor on two traps', { timeout: 20_000 }, () => {
+  it('gets different canaries from each, and using one where it was found is not cross-sensor reuse', async () => {
+    const a = await trap();
+    const b = await trap();
+    const keyOf = async (base: string) =>
+      /AWS_ACCESS_KEY_ID=(\S+)/.exec(
+        await (await fetch(`${base}/.env`, { headers: UA })).text(),
+      )![1]!;
+    const ka = await keyOf(a.base);
+    const kb = await keyOf(b.base);
+    expect(ka).not.toBe(kb);
+    await fetch(`${a.base}/.env?AWS_ACCESS_KEY_ID=${ka}`, { headers: UA });
+    await fetch(`${b.base}/.env?AWS_ACCESS_KEY_ID=${kb}`, { headers: UA });
+    const { get } = await hub([
+      { name: 'alpha', url: a.admin, token: HUB_TOKEN },
+      { name: 'bravo', url: b.admin, token: HUB_TOKEN },
+    ]);
+    await until(async () => (await get<unknown[]>('api/sessions')).length === 2);
+    expect(await get('api/actors')).toEqual([]);
+    expect((await get<{ banner: unknown }>('api/fleet')).banner).toBeNull();
+  });
+
+  it('data from older traps: ignores a canary both issued, and clears the false alarms', () => {
+    const path = join(mkdtempSync(join(tmpdir(), 'agent-trap-hub-old-')), 'hub.db');
+    const both = 'A'.repeat(16); // issued to the same session id on both traps
+    const carried = 'B'.repeat(16); // issued on alpha only, presented on bravo
+    let store = new HubStore(path);
+    for (const [core, sensor] of [
+      [both, 'alpha'],
+      [both, 'bravo'],
+      [carried, 'alpha'],
+    ] as const)
+      store.putCanary(sensor, 's1', { core, kind: 'db_password', token: 't', issuedAt: 1 });
+    store.putMarkers('bravo', 's1', [both]);
+    store.putMarkers('bravo', 's2', [both, carried]);
+    // What a hub before 0.6.5 recorded.
+    for (const core of [both, carried]) {
+      store.addEvent({
+        ts: 5,
+        sensor: 'bravo',
+        session: 's2',
+        type: 'canary.reused',
+        category: null,
+        data: { core, crossSensor: true, issuedOn: { sensor: 'alpha', id: 's1' } },
+      });
+      store.db
+        .prepare(
+          "INSERT INTO alerts (key, type, sensor, title, body, data, first_at, last_at) VALUES (?, 'canary', 'bravo', '', '', '{}', 5, 5)",
+        )
+        .run(`canary:${core}:bravo:s2`);
+    }
+    store.close();
+
+    store = new HubStore(path);
+    const cores = store.eventsOfType(['canary.reused'], 0).map((e) => e.data.core);
+    expect(cores).toEqual([carried]);
+    expect(store.alerts().map((x) => x.key)).toEqual([`canary:${carried}:bravo:s2`]);
+    const links = store.links().map((l) => [l.core, l.issuedOn.sensor, l.seenOn.sensor]);
+    expect(links).toHaveLength(2);
+    // s2 used what bravo gave s1 (same sensor), and what only alpha gave out (carried).
+    expect(links).toContainEqual([both, 'bravo', 'bravo']);
+    expect(links).toContainEqual([carried, 'alpha', 'bravo']);
+    store.close();
+  });
+});
+
 describe('hub live feed filters', () => {
   it('finds the newest events of a kind even under a flood of other events', async () => {
     const { HubStore } = await import('../src/hub/store.js');
