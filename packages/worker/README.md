@@ -34,6 +34,11 @@ overrides the config. Non-trap requests go to your origin (`fetch(request)`), or
 from `request.cf`. Use D1 for storage: `KVStorage` works, but it is eventually consistent and
 rate-limits writes to a single key.
 
+**Let attackers reach the trap**: Cloudflare's Browser Integrity Check blocks some clients
+(Python's `urllib`, for one) and the default security level challenges IPs with a bad
+reputation, so those visitors never reach the Worker. On a zone that only serves the trap, turn
+Browser Integrity Check off and set the security level to "Essentially off".
+
 **Fleet hub**: with D1 the Worker keeps a change feed, so the optional hub
 (`npx agent-trap hub`) can follow it like any other trap. Set a read-only token with
 `wrangler secret put AGENT_TRAP_HUB_TOKEN` (16+ characters; it only reads `GET /api/*`), then
