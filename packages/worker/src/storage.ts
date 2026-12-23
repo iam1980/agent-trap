@@ -3,7 +3,9 @@
  * so this package does not depend on @cloudflare/workers-types.
  */
 import {
+  newEpoch,
   summarize,
+  type ChangeFeedPage,
   type CanaryRecord,
   type SessionRecord,
   type SessionSummary,
@@ -24,11 +26,22 @@ export interface D1DatabaseLike {
 }
 
 const D1_SCHEMA = [
-  'CREATE TABLE IF NOT EXISTS at_sessions (id TEXT PRIMARY KEY, tag TEXT NOT NULL, last_seen INTEGER NOT NULL, score INTEGER NOT NULL, data TEXT NOT NULL)',
+  'CREATE TABLE IF NOT EXISTS at_sessions (id TEXT PRIMARY KEY, tag TEXT NOT NULL, last_seen INTEGER NOT NULL, score INTEGER NOT NULL, data TEXT NOT NULL, rev INTEGER NOT NULL DEFAULT 0)',
   'CREATE INDEX IF NOT EXISTS at_sessions_tag ON at_sessions(tag)',
   'CREATE INDEX IF NOT EXISTS at_sessions_last_seen ON at_sessions(last_seen)',
   'CREATE TABLE IF NOT EXISTS at_canaries (core TEXT PRIMARY KEY, session_id TEXT NOT NULL, issued_at INTEGER NOT NULL, data TEXT NOT NULL)',
   'CREATE INDEX IF NOT EXISTS at_canaries_session ON at_canaries(session_id)',
+  // Change feed: `rev` counter and the store's epoch (a new database is a new epoch).
+  'CREATE TABLE IF NOT EXISTS at_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)',
+];
+
+/** Tables created before the change feed get the `rev` column; existing rows join the feed. */
+const D1_FEED = [
+  'CREATE INDEX IF NOT EXISTS at_sessions_rev ON at_sessions(rev)',
+  "INSERT OR IGNORE INTO at_meta (k, v) VALUES ('epoch', ?)",
+  "INSERT OR IGNORE INTO at_meta (k, v) VALUES ('rev', '0')",
+  "UPDATE at_sessions SET rev = rowid + CAST((SELECT v FROM at_meta WHERE k = 'rev') AS INTEGER) WHERE rev = 0",
+  "UPDATE at_meta SET v = CAST(MAX(CAST(v AS INTEGER), (SELECT COALESCE(MAX(rev), 0) FROM at_sessions)) AS TEXT) WHERE k = 'rev'",
 ];
 
 /** Recommended Worker storage: strongly consistent, SQL, cheap writes. */
@@ -37,7 +50,21 @@ export class D1Storage implements TrapStorage {
   constructor(private readonly db: D1DatabaseLike) {}
 
   private init(): Promise<unknown> {
-    this.ready ??= this.db.batch(D1_SCHEMA.map((s) => this.db.prepare(s))).catch((e: unknown) => {
+    this.ready ??= (async () => {
+      await this.db.batch(D1_SCHEMA.map((s) => this.db.prepare(s)));
+      try {
+        await this.db
+          .prepare('ALTER TABLE at_sessions ADD COLUMN rev INTEGER NOT NULL DEFAULT 0')
+          .run();
+      } catch {
+        /* already there */
+      }
+      await this.db.batch(
+        D1_FEED.map((s) =>
+          s.includes('?') ? this.db.prepare(s).bind(newEpoch()) : this.db.prepare(s),
+        ),
+      );
+    })().catch((e: unknown) => {
       this.ready = undefined;
       throw e;
     });
@@ -55,12 +82,49 @@ export class D1Storage implements TrapStorage {
 
   async putSession(s: SessionRecord) {
     await this.init();
-    await this.db
-      .prepare(
-        'INSERT INTO at_sessions (id, tag, last_seen, score, data) VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET tag = excluded.tag, last_seen = excluded.last_seen, score = excluded.score, data = excluded.data',
-      )
-      .bind(s.id, s.tag, s.lastSeenAt, s.score.value, JSON.stringify(s))
-      .run();
+    // A batch is one transaction: every write gets the next revision, in commit order.
+    await this.db.batch([
+      this.db.prepare(
+        "UPDATE at_meta SET v = CAST(CAST(v AS INTEGER) + 1 AS TEXT) WHERE k = 'rev'",
+      ),
+      this.db
+        .prepare(
+          "INSERT INTO at_sessions (id, tag, last_seen, score, data, rev) VALUES (?, ?, ?, ?, ?, (SELECT CAST(v AS INTEGER) FROM at_meta WHERE k = 'rev')) ON CONFLICT(id) DO UPDATE SET tag = excluded.tag, last_seen = excluded.last_seen, score = excluded.score, data = excluded.data, rev = excluded.rev",
+        )
+        .bind(s.id, s.tag, s.lastSeenAt, s.score.value, JSON.stringify(s)),
+    ]);
+  }
+
+  /** Sessions written after revision `after`, oldest change first (the fleet hub reads this). */
+  async listChanges(after: number, limit: number): Promise<ChangeFeedPage> {
+    await this.init();
+    const n = Math.min(Math.max(1, Math.floor(limit)), 1000);
+    const from = Math.max(0, after);
+    const [meta, rows] = await Promise.all([
+      this.db.prepare("SELECT v FROM at_meta WHERE k = 'epoch'").first<{ v: string }>(),
+      this.db
+        .prepare('SELECT rev, data FROM at_sessions WHERE rev > ? ORDER BY rev LIMIT ?')
+        .bind(from, n + 1)
+        .all<{ rev: number; data: string }>(),
+    ]);
+    const page = rows.results.slice(0, n);
+    const changes = page.map((r) => ({
+      ...summarize(JSON.parse(r.data) as SessionRecord),
+      rev: Number(r.rev),
+    }));
+    const cursor = changes.length ? changes[changes.length - 1]!.rev : from;
+    const more = rows.results.length > n;
+    const remaining = more
+      ? Number(
+          (
+            await this.db
+              .prepare('SELECT COUNT(*) AS n FROM at_sessions WHERE rev > ?')
+              .bind(cursor)
+              .first<{ n: number }>()
+          )?.n ?? 0,
+        )
+      : 0;
+    return { epoch: meta?.v ?? '', cursor, changes, more, remaining };
   }
 
   async findSessionByTag(tag: string) {

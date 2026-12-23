@@ -176,4 +176,38 @@ describe('Worker dashboard (in workerd)', () => {
       await on.dispose();
     }
   });
+
+  it('serves the read-only hub API with AGENT_TRAP_HUB_TOKEN (change feed, real uptime)', async () => {
+    const { hmacHex } = await import('@agent-trap/core');
+    const path = `/_agent-trap-${hmacHex('worker-test-secret-0123', 'derived|dashboard').slice(0, 12)}`;
+    const hub = 'worker-hub-read-token-01';
+    const mf = await startWorker({
+      AGENT_TRAP_ADMIN_TOKEN: 'worker-dashboard-token-01',
+      AGENT_TRAP_HUB_TOKEN: hub,
+    });
+    const as = (t: string) => ({ headers: { authorization: `Bearer ${t}` } });
+    try {
+      await mf.dispatchFetch('https://site.test/.env', {
+        headers: { 'user-agent': 'python-requests/2.31' },
+      });
+      const health = (await (
+        await mf.dispatchFetch(`https://site.test${path}/api/health`, as(hub))
+      ).json()) as { changeFeed: boolean; uptimeSec: number };
+      expect(health.changeFeed).toBe(true);
+      expect(health.uptimeSec).toBeLessThan(3600); // not "since 1970" (the Workers clock is 0 at load)
+      const page = (await (
+        await mf.dispatchFetch(`https://site.test${path}/api/changes?after=0`, as(hub))
+      ).json()) as { changes: { ip: string; rev: number }[]; cursor: number };
+      expect(page.changes).toHaveLength(1);
+      expect(page.cursor).toBe(page.changes[0]!.rev);
+      // Read-only: no dashboard page for the hub token, and the wrong token gets nothing.
+      expect((await mf.dispatchFetch(`https://site.test${path}/`, as(hub))).status).toBe(401);
+      expect(
+        (await mf.dispatchFetch(`https://site.test${path}/api/health`, as('wrong-token-000000000')))
+          .status,
+      ).toBe(401);
+    } finally {
+      await mf.dispose();
+    }
+  });
 });

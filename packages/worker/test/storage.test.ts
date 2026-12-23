@@ -111,3 +111,78 @@ describe.each<[string, () => TrapStorage]>([
     expect((await s.listCanaries(`${p}a`)).map((c) => c.core)).toEqual([`${p}C1`, `${p}C2`]);
   });
 });
+
+describe('D1Storage change feed (the fleet hub follows it)', () => {
+  it('gives every write the next revision and pages with a cursor', async () => {
+    const mf2 = new Miniflare({
+      modules: true,
+      script: 'export default { fetch: () => new Response() }',
+      d1Databases: ['FEED'],
+      compatibilityDate: '2025-09-01',
+    });
+    try {
+      const s = new D1Storage((await mf2.getD1Database('FEED')) as unknown as D1DatabaseLike);
+      expect((await s.listChanges(0, 10)).changes).toEqual([]);
+      await s.putSession(rec('f1', 'F1F1F1F1', 1, 10));
+      await s.putSession(rec('f2', 'F2F2F2F2', 2, 20));
+      await s.putSession(rec('f3', 'F3F3F3F3', 3, 30));
+      await s.putSession({ ...rec('f1', 'F1F1F1F1', 4, 40), requestCount: 2 }); // update moves to the end
+      const first = await s.listChanges(0, 2);
+      expect(first.changes.map((c) => c.id)).toEqual(['f2', 'f3']);
+      expect(first).toMatchObject({ more: true, remaining: 1 });
+      const second = await s.listChanges(first.cursor, 2);
+      expect(second.changes.map((c) => [c.id, c.requestCount])).toEqual([['f1', 2]]);
+      expect(second.more).toBe(false);
+      expect(second.epoch).toBe(first.epoch);
+      expect(first.epoch).toMatch(/^[0-9a-f]{16}$/);
+      expect((await s.listChanges(second.cursor, 10)).changes).toEqual([]);
+      // A second isolate on the same database keeps the epoch and the counter.
+      const again = new D1Storage((await mf2.getD1Database('FEED')) as unknown as D1DatabaseLike);
+      await again.putSession(rec('f4', 'F4F4F4F4', 5, 50));
+      const third = await again.listChanges(second.cursor, 10);
+      expect(third.epoch).toBe(first.epoch);
+      expect(third.changes.map((c) => c.id)).toEqual(['f4']);
+    } finally {
+      await mf2.dispose();
+    }
+  });
+
+  it('adds the feed to a database created by an older version, keeping its sessions', async () => {
+    const mf2 = new Miniflare({
+      modules: true,
+      script: 'export default { fetch: () => new Response() }',
+      d1Databases: ['OLD'],
+      compatibilityDate: '2025-09-01',
+    });
+    try {
+      const raw = (await mf2.getD1Database('OLD')) as unknown as D1DatabaseLike;
+      await raw
+        .prepare(
+          'CREATE TABLE at_sessions (id TEXT PRIMARY KEY, tag TEXT NOT NULL, last_seen INTEGER NOT NULL, score INTEGER NOT NULL, data TEXT NOT NULL)',
+        )
+        .run();
+      for (const [id, t] of [
+        ['o1', 1],
+        ['o2', 2],
+      ] as const)
+        await raw
+          .prepare('INSERT INTO at_sessions VALUES (?, ?, ?, ?, ?)')
+          .bind(
+            id,
+            id.toUpperCase().padEnd(8, 'X'),
+            t,
+            5,
+            JSON.stringify(rec(id, 'OOOOOOOO', t, 5)),
+          )
+          .run();
+      const s = new D1Storage(raw);
+      const page = await s.listChanges(0, 10);
+      expect(page.changes.map((c) => c.id).sort()).toEqual(['o1', 'o2']);
+      await s.putSession(rec('o3', 'O3O3O3O3', 3, 5));
+      const next = await s.listChanges(page.cursor, 10);
+      expect(next.changes.map((c) => c.id)).toEqual(['o3']);
+    } finally {
+      await mf2.dispose();
+    }
+  });
+});

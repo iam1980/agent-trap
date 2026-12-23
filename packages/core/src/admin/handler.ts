@@ -42,7 +42,8 @@ export interface AdminHandlerOptions {
 /** Longest a change-feed request may wait for new data. */
 const MAX_WAIT_MS = 30_000;
 const POLL_MS = 1_000;
-const startedAt = Date.now();
+// Workers freeze the clock at 0 outside a request: start the count at the first request there.
+let startedAt = Date.now();
 
 const sleep = (ms: number) => new Promise((ok) => setTimeout(ok, ms));
 
@@ -107,6 +108,7 @@ export function createAdminHandler(trap: AgentTrap, opts: AdminHandlerOptions = 
       if (!path.startsWith(`${base}/`)) return respond(404, { error: 'not found' });
       path = path.slice(base.length);
     }
+    if (startedAt <= 0) startedAt = Date.now();
     if (path === '/healthz') return respond(200, { ok: true });
     const auth = request.headers.get('authorization');
     if (!authorized(auth, opts.token, opts.allowAnonymous)) {

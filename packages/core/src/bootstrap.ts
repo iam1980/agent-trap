@@ -22,7 +22,7 @@ export interface BootstrapOptions extends Omit<AgentTrapDeps, 'sinks'> {
   dataDir?: string | false;
   /** Dashboard on the site itself: true (default), false, or a custom path/token. */
   dashboard?: boolean | { path?: string; token?: string };
-  /** AGENT_TRAP_* variables (secret, persona, admin token...). */
+  /** AGENT_TRAP_* variables (secret, persona, admin token, hub token...). */
   env?: Record<string, string | undefined>;
   /** Event sinks (adapters pass stdout + env-configured sinks). */
   sinks?: EventSink[];
@@ -80,9 +80,16 @@ export function bootstrap(
   const dashboardPath = enabled
     ? (dash.path ?? env.AGENT_TRAP_DASHBOARD_PATH ?? defaultDashboardPath(trap)).replace(/\/+$/, '')
     : undefined;
+  // Read-only API token for the optional fleet hub (GET /api/* only).
+  const readToken = env.AGENT_TRAP_HUB_TOKEN ?? persisted?.hubToken;
   const makeAdmin = (t: AgentTrap) =>
     enabled
-      ? createAdminHandler(t, { token: token!, metrics, basePath: dashboardPath! })
+      ? createAdminHandler(t, {
+          token: token!,
+          metrics,
+          basePath: dashboardPath!,
+          ...(readToken && readToken.length >= 16 ? { readToken } : {}),
+        })
       : undefined;
   const admin = makeAdmin(trap);
 

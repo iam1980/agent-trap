@@ -27,11 +27,21 @@ database_id = "<id>"
 Set `AGENT_TRAP_SECRET` with `wrangler secret put AGENT_TRAP_SECRET`. Also set
 `AGENT_TRAP_ADMIN_TOKEN` to serve the dashboard at `/_agent-trap-<id>/` on your site; the id is
 derived from the secret, and `npx agent-trap simulate` prints the score. Add a cron trigger and
-export `scheduled` to prune old data. Any `AGENT_TRAP_*` variable
+export `scheduled` to prune old data (Cloudflare only accepts cron triggers once the account has a
+workers.dev subdomain: open Workers & Pages in the dashboard once). Any `AGENT_TRAP_*` variable
 overrides the config. Non-trap requests go to your origin (`fetch(request)`), or to the
 `fallback` option. The client IP comes from `cf-connecting-ip`, and TLS/JA3/JA4/ASN details come
 from `request.cf`. Use D1 for storage: `KVStorage` works, but it is eventually consistent and
 rate-limits writes to a single key.
+
+**Fleet hub**: with D1 the Worker keeps a change feed, so the optional hub
+(`npx agent-trap hub`) can follow it like any other trap. Set a read-only token with
+`wrangler secret put AGENT_TRAP_HUB_TOKEN` (16+ characters; it only reads `GET /api/*`), then
+add the dashboard URL as a sensor:
+
+```bash
+npx agent-trap hub add edge https://www.example.com/_agent-trap-<id> --token=<AGENT_TRAP_HUB_TOKEN>
+```
 
 **Deno / Bun**:
 
