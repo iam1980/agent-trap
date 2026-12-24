@@ -1900,6 +1900,70 @@
     );
   }
 
+  /** Which hostname visitors used; names nobody gave the trap are counted together. */
+  function hostsSection(hosts, since) {
+    return h(
+      'section',
+      { class: 'tsec hosts' },
+      h(
+        'div',
+        { class: 'tsec-head ruled' },
+        h('h2', { text: 'Which hostname they used' }),
+        h('span', { class: 'mono-label', text: 'YOUR OWN VISITS LEFT OUT' }),
+      ),
+      h('p', {
+        class: 'muted small',
+        text:
+          'The name in the request, which the visitor chooses. Scanners that sweep addresses use ' +
+          'the IP; someone who found a name uses the name.' +
+          (since
+            ? ' Counted since ' + time(since) + '.'
+            : ' Nothing recorded yet: sensors need version 0.6.6 or later.'),
+      }),
+      table(
+        [
+          ['Hostname'],
+          ['Sensor'],
+          ['IPs', 'num'],
+          ['Sessions', 'num'],
+          ['AI agents', 'num'],
+          ['Requests', 'num'],
+          ['Last seen'],
+        ],
+        hosts.map(function (x) {
+          var ex = Array.isArray(x.examples) ? x.examples : [];
+          return h(
+            'tr',
+            { class: 'row' },
+            h(
+              'td',
+              { class: x.kind === 'name' ? 'mono' : null },
+              x.kind === 'name'
+                ? str(x.host)
+                : x.kind === 'ip'
+                  ? 'By IP address'
+                  : 'Names that are not the trap’s',
+              ex.length
+                ? h('div', { class: 'muted small mono', text: ex.map(str).join(', ') })
+                : null,
+            ),
+            h('td', { class: 'mono nowrap', text: str(x.sensor) }),
+            h('td', { class: 'num', text: num(x.ips).toLocaleString() }),
+            h('td', { class: 'num', text: num(x.sessions).toLocaleString() }),
+            h('td', { class: 'num', text: num(x.agents).toLocaleString() }),
+            h('td', { class: 'num', text: num(x.requests).toLocaleString() }),
+            h('td', {
+              class: 'nowrap',
+              title: x.lastSeen ? time(x.lastSeen) : null,
+              text: x.lastSeen ? ago(x.lastSeen) : 'never',
+            }),
+          );
+        }),
+        'No hostnames known yet.',
+      ),
+    );
+  }
+
   function trafficView(gen, sensor, range) {
     var daysN = /^(7|30|90)$/.test(range) ? Number(range) : 30;
     Promise.all([
@@ -1910,7 +1974,8 @@
         if (gen !== state.gen) return;
         var f = r[0],
           days = r[1].days,
-          nodes = r[1].nodes || [];
+          nodes = r[1].nodes || [],
+          hosts = r[1].hosts || [];
         var totalSessions = 0,
           totalTokens = 0,
           maxS = 0,
@@ -2106,6 +2171,7 @@
                   })
                 : h('p', { class: 'muted', text: 'No requests in this range.' }),
             ),
+            hostsSection(hosts, num(r[1].hostsSince)),
           ),
         );
       })

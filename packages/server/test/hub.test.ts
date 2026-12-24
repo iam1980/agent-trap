@@ -179,6 +179,14 @@ describe('fleet hub', { timeout: 20_000 }, () => {
       'api/traffic?days=7',
     );
     expect(traffic.days).toHaveLength(7);
+    // Alpha is known by two public names; these requests came in by address.
+    const byHost = await get<{
+      hosts: { sensor: string; kind: string; host: string | null; requests: number }[];
+    }>('api/traffic?days=7&sensor=alpha');
+    expect(byHost.hosts.map((x) => [x.kind, x.host, x.requests])).toEqual([
+      ['name', 'staging.example.com', 0],
+      ['ip', null, 2],
+    ]);
     expect(
       traffic.days.reduce((n, d) => n + Object.values(d.byCategory).reduce((x, y) => x + y, 0), 0),
     ).toBe(2);

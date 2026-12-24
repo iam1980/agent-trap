@@ -245,6 +245,11 @@ function body(path: string): unknown {
         { day: EVIL, byCategory: { 'ai-agent': 1, [EVIL]: 2 }, bySensor: { [EVIL]: 3 }, tokens: 5 },
       ],
       nodes: [{ node: EVIL, requests: 3 }],
+      hostsSince: now - 1000,
+      hosts: [
+        { sensor: EVIL, kind: 'name', host: EVIL, ips: 1, sessions: 1, agents: 1, requests: 2 },
+        { sensor: 'x', kind: 'other', host: null, ips: 1, requests: 1, examples: [EVIL] },
+      ],
     };
   if (path.startsWith('api/actors/')) return { ...actor, members: [member] };
   if (path.startsWith('api/actors')) return [actor];

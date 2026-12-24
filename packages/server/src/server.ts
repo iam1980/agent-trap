@@ -8,6 +8,7 @@ import {
   Metrics,
   diskUsage,
   loadPersistedState,
+  publicHostsOf,
   MemoryStorage,
   type PersistedState,
   consoleJsonSink,
@@ -262,11 +263,7 @@ export async function startServer(
   let admin: Server | undefined;
   let adminPort: number | undefined;
   // The DNS names the trap is served at (set by deploy/vps/setup-ubuntu.sh), so the hub can show them.
-  const publicHosts = String(process.env.AGENT_TRAP_PUBLIC_HOSTS ?? '')
-    .split(',')
-    .map((h) => h.trim().toLowerCase())
-    .filter((h) => /^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$/.test(h))
-    .slice(0, 8);
+  const publicHosts = publicHostsOf(process.env.AGENT_TRAP_PUBLIC_HOSTS);
   if (cfg.server.admin.enabled) {
     const handler = adminHandler(trap, metrics, adminToken, {
       dashboard: cfg.server.dashboard.enabled,

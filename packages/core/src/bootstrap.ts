@@ -44,6 +44,15 @@ export interface Bootstrapped {
   reconfigure(transform: (config: AgentTrapConfigInput) => AgentTrapConfigInput): Bootstrapped;
 }
 
+/** The DNS names a trap is served at (AGENT_TRAP_PUBLIC_HOSTS, comma-separated), for the hub. */
+export function publicHostsOf(value: string | undefined): string[] {
+  return (value ?? '')
+    .split(',')
+    .map((h) => h.trim().toLowerCase())
+    .filter((h) => /^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$/.test(h))
+    .slice(0, 32);
+}
+
 export function bootstrap(
   config: AgentTrapConfigInput = {},
   opts: BootstrapOptions = {},
@@ -82,12 +91,14 @@ export function bootstrap(
     : undefined;
   // Read-only API token for the optional fleet hub (GET /api/* only).
   const readToken = env.AGENT_TRAP_HUB_TOKEN ?? persisted?.hubToken;
+  const publicHosts = publicHostsOf(env.AGENT_TRAP_PUBLIC_HOSTS);
   const makeAdmin = (t: AgentTrap) =>
     enabled
       ? createAdminHandler(t, {
           token: token!,
           metrics,
           basePath: dashboardPath!,
+          ...(publicHosts.length ? { health: () => ({ publicHosts }) } : {}),
           ...(readToken && readToken.length >= 16 ? { readToken } : {}),
         })
       : undefined;

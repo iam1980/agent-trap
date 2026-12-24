@@ -7,6 +7,7 @@ import { DASHBOARD_HEADERS, authorized, diskUsage, fromBase64 } from '@agent-tra
 import { buildIocs, canariesCsv, iocsCsv, ipsText, stixBundle } from './export.js';
 import { HUB_ASSETS } from './ui/assets.generated.js';
 import { actorGroups, actorId, actorLead, refKey } from './actors.js';
+import { hostRows } from './hosts.js';
 import {
   MIN_REQUESTS,
   SEQ_LEN,
@@ -110,6 +111,34 @@ export function createHubHandler(opts: HubApiOptions) {
       )
       .slice(0, 8)
       .map((h) => `https://${h}`);
+  }
+
+  /** Visits per hostname: known names, by address, and names nobody gave the trap. */
+  function hostsOut(days: number, sensor?: string) {
+    const known = new Map<string, Set<string>>();
+    for (const cfg of opts.sensors()) {
+      if (sensor && cfg.name !== sensor) continue;
+      const health = store.state(cfg.name).health;
+      const names = Array.isArray(health?.publicHosts) ? health.publicHosts : [];
+      const set = new Set(names.filter((n): n is string => typeof n === 'string'));
+      try {
+        if (cfg.public) set.add(new URL(cfg.public).hostname);
+      } catch {
+        /* not a URL */
+      }
+      for (const n of set) if (/^[\d.]+$/.test(n) || n.startsWith('[')) set.delete(n);
+      known.set(cfg.name, set);
+    }
+    const own = ownOf();
+    const all = store.hostVisits(now() - days * DAY, sensor);
+    return {
+      // When names started being recorded (within the range): older requests have none.
+      hostsSince: all.length ? Math.min(...all.map((v) => v.first)) : null,
+      hosts: hostRows(
+        all.filter((v) => !own(v.ip, [v.createdAt, v.lastSeen])),
+        known,
+      ),
+    };
   }
 
   function sensorStatus(cfg: SensorConfig, newest: string | undefined) {
@@ -596,6 +625,7 @@ export function createHubHandler(opts: HubApiOptions) {
       return respond(200, {
         days: store.daily(now(), days, sensor),
         nodes: store.nodeCounts(now() - days * DAY, sensor),
+        ...hostsOut(days, sensor),
         sensor: sensor ?? null,
       });
     }

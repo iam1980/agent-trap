@@ -69,7 +69,7 @@ export { createAdminHandler, authorized, defaultDashboardPath } from './admin/ha
 export type { AdminHandler, AdminHandlerOptions } from './admin/handler.js';
 export { Metrics } from './admin/metrics.js';
 export { DASHBOARD_HEADERS, dashboardAsset, fromBase64 } from './admin/assets.js';
-export { bootstrap } from './bootstrap.js';
+export { bootstrap, publicHostsOf } from './bootstrap.js';
 export type { Bootstrapped, BootstrapOptions } from './bootstrap.js';
 export {
   classifySession,

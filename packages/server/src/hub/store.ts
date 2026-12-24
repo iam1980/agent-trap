@@ -169,6 +169,19 @@ export interface StoredSession {
   canaryReuse: number;
 }
 
+export interface HostVisit {
+  sensor: string;
+  session: string;
+  host: string;
+  requests: number;
+  first: number;
+  last: number;
+  ip: string | null;
+  category: string;
+  createdAt: number;
+  lastSeen: number;
+}
+
 export interface HubEvent {
   seq: number;
   ts: number;
@@ -1351,6 +1364,36 @@ export class HubStore {
         )
         .all(...(sensor ? [since, sensor, limit] : [since, limit])) as Row[]
     ).map((r) => ({ node: String(r.node ?? ''), requests: Number(r.n) }));
+  }
+
+  /**
+   * Requests since `since` per session and per name in the Host header, with who the session
+   * is. Traps before 0.6.6 do not record the name; those requests are left out.
+   */
+  hostVisits(since: number, sensor?: string): HostVisit[] {
+    const filter = sensor ? 'AND r.sensor = ?' : '';
+    return (
+      this.db
+        .prepare(
+          "SELECT r.sensor, r.session, json_extract(r.data, '$.host') AS host, COUNT(*) AS n, " +
+            'MIN(r.ts) AS first, MAX(r.ts) AS last, s.ip, s.category, s.created_at, s.last_seen ' +
+            'FROM requests r JOIN sessions s ON s.sensor = r.sensor AND s.id = r.session ' +
+            `WHERE r.ts >= ? ${filter} AND json_extract(r.data, '$.host') IS NOT NULL ` +
+            'GROUP BY r.sensor, r.session, host',
+        )
+        .all(...(sensor ? [since, sensor] : [since])) as Row[]
+    ).map((r) => ({
+      sensor: String(r.sensor),
+      session: String(r.session),
+      host: String(r.host).toLowerCase(),
+      requests: Number(r.n),
+      first: Number(r.first),
+      last: Number(r.last),
+      ip: typeof r.ip === 'string' ? r.ip : null,
+      category: String(r.category),
+      createdAt: Number(r.created_at),
+      lastSeen: Number(r.last_seen),
+    }));
   }
 
   /** Other sessions from this address. */

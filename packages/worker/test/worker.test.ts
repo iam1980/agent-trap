@@ -193,6 +193,7 @@ describe('Worker dashboard (in workerd)', () => {
     const mf = await startWorker({
       AGENT_TRAP_ADMIN_TOKEN: 'worker-dashboard-token-01',
       AGENT_TRAP_HUB_TOKEN: hub,
+      AGENT_TRAP_PUBLIC_HOSTS: 'site.test, bad host',
     });
     const as = (t: string) => ({ headers: { authorization: `Bearer ${t}` } });
     try {
@@ -201,14 +202,22 @@ describe('Worker dashboard (in workerd)', () => {
       });
       const health = (await (
         await mf.dispatchFetch(`https://site.test${path}/api/health`, as(hub))
-      ).json()) as { changeFeed: boolean; uptimeSec: number };
+      ).json()) as { changeFeed: boolean; uptimeSec: number; publicHosts: string[] };
+      expect(health.publicHosts).toEqual(['site.test']);
       expect(health.changeFeed).toBe(true);
       expect(health.uptimeSec).toBeLessThan(3600); // not "since 1970" (the Workers clock is 0 at load)
       const page = (await (
         await mf.dispatchFetch(`https://site.test${path}/api/changes?after=0`, as(hub))
-      ).json()) as { changes: { ip: string; rev: number }[]; cursor: number };
+      ).json()) as { changes: { id: string; ip: string; rev: number }[]; cursor: number };
       expect(page.changes).toHaveLength(1);
       expect(page.cursor).toBe(page.changes[0]!.rev);
+      const detail = (await (
+        await mf.dispatchFetch(
+          `https://site.test${path}/api/sessions/${page.changes[0]!.id}`,
+          as(hub),
+        )
+      ).json()) as { session: { requests: { host: string }[] } };
+      expect(detail.session.requests[0]!.host).toBe('site.test');
       // Read-only: no dashboard page for the hub token, and the wrong token gets nothing.
       expect((await mf.dispatchFetch(`https://site.test${path}/`, as(hub))).status).toBe(401);
       expect(

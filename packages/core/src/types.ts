@@ -39,6 +39,8 @@ export interface RequestLogEntry {
    * what the client asked for, which is usually, but not always, the port it connected to.
    */
   port?: number;
+  /** Name (or address) in the Host header, without the port. Chosen by the client. */
+  host?: string;
   node: string;
   status: number;
   delayMs: number;

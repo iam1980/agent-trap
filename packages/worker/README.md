@@ -48,6 +48,9 @@ add the dashboard URL as a sensor:
 npx agent-trap hub add edge https://www.example.com/_agent-trap-<id> --token=<AGENT_TRAP_HUB_TOKEN>
 ```
 
+If the Worker answers on several hostnames, list them in the variable `AGENT_TRAP_PUBLIC_HOSTS`
+(comma-separated): the hub's Traffic page then shows visits for each.
+
 **Deno / Bun**:
 
 ```ts
