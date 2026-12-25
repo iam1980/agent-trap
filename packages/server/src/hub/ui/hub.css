@@ -1880,3 +1880,36 @@ th.num .sort {
 .op-likely {
   color: var(--accent, inherit);
 }
+
+/* One "same behaviour" group */
+.op-why ul {
+  margin: 14px 0 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 6px;
+  max-width: 75ch;
+}
+.op-path {
+  overflow-wrap: anywhere;
+}
+.op-partial td {
+  color: var(--soft);
+}
+.op-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+.op-list li {
+  overflow-wrap: anywhere;
+}
+.op-more {
+  background: none;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  color: var(--accent);
+  cursor: pointer;
+}

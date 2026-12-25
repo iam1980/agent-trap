@@ -253,8 +253,53 @@ function body(path: string): unknown {
     };
   if (path.startsWith('api/actors/')) return { ...actor, members: [member] };
   if (path.startsWith('api/actors')) return [actor];
+  if (path.startsWith('api/operators/'))
+    return {
+      id: 'O-EVIL',
+      basis: 'behaviour',
+      strength: 'operator',
+      reasons: ['same-ip', EVIL],
+      fingerprint: EVIL,
+      similarity: { min: 0.9, max: 1 },
+      firstStart: now - 104_000,
+      lastStart: now,
+      lastSeen: now,
+      sensors: [EVIL],
+      ips: 2,
+      networks: [EVIL],
+      tokens: 5,
+      lead: 'ai-agent',
+      using: [EVIL],
+      window: 40,
+      members: [
+        { ...session, similarity: 1 },
+        { ...session, id: 'sB', similarity: 0.9, requestCount: 7 },
+      ],
+      reference: { sensor: EVIL, id: 'sEVIL' },
+      route: [{ path: EVIL, seen: 1, pauseMs: 1500 }],
+      requests: 9,
+      canaryReuse: 1,
+      userAgents: [{ ua: EVIL, sessions: 2 }],
+      addresses: [{ ip: EVIL, sessions: 2, network: EVIL }],
+      actors: ['A-EVIL'],
+      intel: {},
+    };
   if (path.startsWith('api/operators'))
     return [
+      {
+        id: 'O-small',
+        strength: 'tool',
+        reasons: [],
+        similarity: { min: 0.8, max: 0.8 },
+        firstStart: now - 900_000,
+        lastStart: now - 800_000,
+        lastSeen: now - 700_000,
+        sensors: ['x'],
+        ips: 9,
+        tokens: 10,
+        lead: 'scanner',
+        members: [],
+      },
       {
         id: EVIL,
         basis: 'behaviour',
@@ -347,8 +392,34 @@ describe('likely same operator section', () => {
     expect(sec.textContent).toContain('<img src=x onerror=');
     expect(sec.querySelectorAll('img, script').length).toBe(0);
     const links = Array.from(sec.querySelectorAll('a[href]')).map((a) => a.getAttribute('href'));
-    expect(links).toHaveLength(2);
-    for (const l of links) expect(l).toMatch(/^#\/s\//);
+    expect(links.filter((l) => l!.startsWith('#/s/'))).toHaveLength(2);
+    expect(links.filter((l) => l!.startsWith('#/operators/'))).toHaveLength(2);
+    expect(links).toHaveLength(4);
+
+    // Every column sorts; a second click turns the order around.
+    const first = () => sec.querySelector('tbody tr td')!.textContent;
+    const heads = () => Array.from(sec.querySelectorAll('thead th'));
+    const click = (label: string) =>
+      heads()
+        .find((x) => x.textContent!.startsWith(label))!
+        .querySelector('button')!
+        .click();
+    expect(heads().every((x) => x.querySelector('button.sort'))).toBe(true);
+    expect(first()).not.toBe('O-small'); // newest first to begin with
+    click('IPs');
+    expect(first()).toBe('O-small');
+    expect(
+      heads()
+        .find((x) => x.textContent!.startsWith('IPs'))!
+        .getAttribute('aria-sort'),
+    ).toBe('descending');
+    click('IPs');
+    expect(first()).not.toBe('O-small');
+    click('Evidence');
+    expect(first()).not.toBe('O-small');
+    click('Tokens');
+    click('Tokens');
+    expect(first()).toBe('O-small');
   });
 });
 
@@ -359,6 +430,7 @@ describe('hub console rendering of attacker-controlled data', () => {
     '#/traffic',
     '#/actors',
     '#/actors/A-EVIL',
+    '#/operators/O-EVIL',
     '#/sensor/x',
     '#/sessions/ai-agent',
     '#/s/x/sEVIL',

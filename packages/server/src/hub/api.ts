@@ -13,7 +13,9 @@ import {
   SEQ_LEN,
   normalizePath,
   operatorGroups,
+  operatorId,
   operatorStrength,
+  sharedRoute,
   type OperatorGroup,
 } from './operators.js';
 import { AlertMonitor, compareVersions, newestVersion, SILENT_MS } from './alerts.js';
@@ -234,6 +236,17 @@ export function createHubHandler(opts: HubApiOptions) {
       .sort((a, b) => b.lastSeen - a.lastSeen);
   }
 
+  /** Reputation of a page's attacker addresses; opening the page looks them up next. */
+  function intelOf(attackers: ReadonlyMap<string, boolean>) {
+    return opts.intel
+      ? Object.fromEntries(
+          [...attackers]
+            .slice(0, 20)
+            .map(([ip, bad]) => [ip, opts.intel!.lookup(ip, bad && attackers.size <= 8)]),
+        )
+      : {};
+  }
+
   function actorDetail(id: string) {
     const g = actorGroups(store.links()).find((x) => actorId(x.members) === id);
     if (!g) return undefined;
@@ -255,14 +268,7 @@ export function createHubHandler(opts: HubApiOptions) {
       const bad = st.category === 'scanner' || st.category === 'ai-agent';
       attackers.set(st.ip, (attackers.get(st.ip) ?? false) || bad);
     }
-    const intel = opts.intel
-      ? Object.fromEntries(
-          [...attackers]
-            .slice(0, 20)
-            .map(([ip, bad]) => [ip, opts.intel!.lookup(ip, bad && attackers.size <= 8)]),
-        )
-      : {};
-    return { ...summary, members, intel };
+    return { ...summary, members, intel: intelOf(attackers) };
   }
 
   /** How far back "likely same operator" looks, and how long one computation is reused. */
@@ -340,6 +346,64 @@ export function createHubHandler(opts: HubApiOptions) {
       tokens: members.reduce((a, m) => a + m.tokens, 0),
       ...actorLead(members),
       members: members.sort((a, b) => a.createdAt - b.createdAt).map(out),
+    };
+  }
+
+  /**
+   * Everything about one group. Its id comes from its smallest member, so it can change
+   * when another session joins; an old link still finds the group through that session.
+   */
+  function operatorDetail(id: string) {
+    const all = operators(now());
+    const g =
+      all.find((x) => x.id === id) ??
+      all.find((x) => x.members.some((m) => operatorId([m]) === id));
+    if (!g) return undefined;
+    const base = operatorOut(g);
+    // Same order as base.members.
+    const refs = g.members
+      .map((m) => store.getSession(m.sensor, m.id))
+      .filter((x): x is StoredSession => !!x)
+      .sort((a, b) => a.createdAt - b.createdAt);
+    const route = sharedRoute(
+      refs.map((r) =>
+        store
+          .firstSteps(r.sensor, r.id, SEQ_LEN)
+          .map((s) => ({ ...s, path: normalizePath(s.path) })),
+      ),
+    );
+    const count = (xs: string[]) => {
+      const n = new Map<string, number>();
+      for (const x of xs) n.set(x, (n.get(x) ?? 0) + 1);
+      return [...n].sort((a, b) => b[1] - a[1]);
+    };
+    const inGroup = new Set(refs.map(refKey));
+    const attackers = new Map(refs.flatMap((r) => (r.ip ? [[r.ip, true] as const] : [])));
+    return {
+      ...base,
+      window: SEQ_LEN,
+      members: base.members.map((m, i) => ({ ...m, similarity: route.similarity[i] })),
+      reference:
+        route.reference < 0
+          ? null
+          : { sensor: refs[route.reference]!.sensor, id: refs[route.reference]!.id },
+      route: route.steps,
+      requests: refs.reduce((a, r) => a + Number(r.summary.requestCount ?? 0), 0),
+      canaryReuse: refs.reduce((a, r) => a + r.canaryReuse, 0),
+      userAgents: count(refs.map((r) => String(r.summary.userAgent ?? ''))).map(([ua, n]) => ({
+        ua,
+        sessions: n,
+      })),
+      addresses: count(refs.flatMap((r) => (r.ip ? [r.ip] : []))).map(([ip, n]) => ({
+        ip,
+        sessions: n,
+        network: networkOf(ip),
+      })),
+      // Proven ties, where some of these sessions also have them.
+      actors: actorGroups(store.links())
+        .filter((a) => a.members.some((m) => inGroup.has(refKey(m))))
+        .map((a) => actorId(a.members)),
+      intel: intelOf(attackers),
     };
   }
 
@@ -631,6 +695,11 @@ export function createHubHandler(opts: HubApiOptions) {
     }
     if (path === '/api/actors') return respond(200, actorSummaries());
     if (path === '/api/operators') return respond(200, operators(now()).map(operatorOut));
+    const o = /^\/api\/operators\/(O-[\w-]{1,16})$/.exec(path);
+    if (o) {
+      const d = operatorDetail(o[1]!);
+      return d ? respond(200, d) : respond(404, { error: 'not found' });
+    }
     const a = /^\/api\/actors\/(A-[\w-]{1,16})$/.exec(path);
     if (a) {
       const d = actorDetail(a[1]!);

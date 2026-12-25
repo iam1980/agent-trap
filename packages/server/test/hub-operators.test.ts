@@ -3,9 +3,11 @@ import {
   MAX_START_GAP_MS,
   normalizePath,
   operatorGroups,
+  operatorId,
   operatorStrength,
   TOGETHER_MS,
   sequenceSimilarity,
+  sharedRoute,
   twinSimilarity,
   type OperatorCandidate,
 } from '../src/hub/operators.js';
@@ -198,6 +200,74 @@ describe('/api/operators (real store)', () => {
       operator: unknown;
     };
     expect(me.operator).toBeNull();
+
+    // The group's own page: every session, the route they share, addresses and user agents.
+    const page = async (id: string) => h(new Request(`http://hub/api/operators/${id}`));
+    const g = (await (await page(ops[0]!.id)).json()) as {
+      members: { id: string; similarity: number }[];
+      reference: { id: string };
+      route: { path: string; seen: number }[];
+      requests: number;
+      userAgents: unknown[];
+      addresses: { ip: string }[];
+      actors: string[];
+    };
+    expect(g.members.map((m) => [m.id, m.similarity])).toEqual([
+      ['sA1', 1],
+      ['sA2', 1],
+    ]);
+    expect(g.reference.id).toBe('sA1');
+    expect(g.route.map((r) => r.path)).toEqual(walk);
+    expect(g.route.every((r) => r.seen === 2)).toBe(true);
+    expect(g.requests).toBe(walk.length * 2);
+    expect(g.userAgents).toEqual([{ ua: 'x', sessions: 2 }]);
+    expect(g.addresses.map((a) => a.ip).sort()).toEqual(['93.216.71.197', '93.216.77.221']);
+    expect(g.actors).toEqual([]);
+    // A link made when another member named the group still opens it; unknown ids do not.
+    for (const id of ['sA1', 'sA2'])
+      expect((await page(operatorId([{ sensor: 'nyc', id }]))).status).toBe(200);
+    expect((await page('O-nope')).status).toBe(404);
+  });
+});
+
+describe('operatorId', () => {
+  it('tells apart groups whose smallest session id is the same on two sensors', () => {
+    const a = operatorId([{ sensor: 'zrh', id: 'sSame' }]);
+    expect(a).not.toBe(operatorId([{ sensor: 'nyc', id: 'sSame' }]));
+    // The order of the members does not matter.
+    const x = { sensor: 'nyc', id: 's1' };
+    const y = { sensor: 'zrh', id: 's2' };
+    expect(operatorId([x, y])).toBe(operatorId([y, x]));
+  });
+});
+
+describe('sharedRoute', () => {
+  const w = (paths: string[], pauseMs?: number) =>
+    paths.map((path) => ({ path, ...(pauseMs === undefined ? {} : { pauseMs }) }));
+
+  it('takes the most typical walk and counts who took each step', () => {
+    const r = sharedRoute([
+      w(['/x', '/a', '/b', '/c', '/d'], 100), // an extra first step
+      w(['/a', '/b', '/c', '/d'], 300),
+      w(['/a', '/b', '/d'], 200), // one left out
+    ]);
+    expect(r.reference).toBe(1);
+    expect(r.steps.map((s) => [s.path, s.seen])).toEqual([
+      ['/a', 3],
+      ['/b', 3],
+      ['/c', 2],
+      ['/d', 3],
+    ]);
+    expect(r.steps[0]!.pauseMs).toBe(200);
+    expect(r.similarity).toEqual([0.8, 1, 0.75]);
+  });
+
+  it('copes with no sessions, empty walks and missing pauses', () => {
+    expect(sharedRoute([])).toEqual({ reference: -1, steps: [], similarity: [] });
+    expect(sharedRoute([w([]), w([])]).steps).toEqual([]);
+    expect(sharedRoute([w(['/a']), w(['/a'])]).steps).toEqual([
+      { path: '/a', seen: 2, pauseMs: null },
+    ]);
   });
 });
 
@@ -262,5 +332,17 @@ describe('operatorStrength', () => {
       operatorStrength([m({ ip: '203.0.113.9' }), m({ ip: '203.0.113.9', createdAt: 5 * H })])
         .reasons,
     ).toEqual(['same-ip']);
+  });
+
+  it('one repeated address in a big group does not tie the others together', () => {
+    const run = (ips: string[]) =>
+      operatorStrength(ips.map((ip, i) => m({ ip, createdAt: i * 4 * H })));
+    expect(run(['a', 'a', 'b', 'c', 'd']).strength).toBe('tool');
+    expect(run(['a', 'a', 'b', 'c']).reasons).toEqual(['same-ip']); // half of the runs
+    expect(run(['a', 'a', 'b', 'b', 'c']).reasons).toEqual(['same-ip']);
+    // Sessions without a known address are not a repeated one.
+    expect(operatorStrength([m({ ip: null }), m({ ip: null, createdAt: 5 * H })]).strength).toBe(
+      'tool',
+    );
   });
 });

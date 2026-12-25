@@ -229,7 +229,6 @@
 
   var CAT = {
     'ai-agent': 'AI agent',
-    'same-ip': 'same IP',
     scanner: 'Scanner',
     human: 'Human',
     crawler: 'Crawler',
@@ -521,6 +520,58 @@
       ),
     );
   }
+  /**
+   * A table sorted in the browser. cols: [label, class, key, value(row), first direction];
+   * `st` ({key, dir}) is kept by the caller, so the order survives leaving the page.
+   */
+  function sortable(cols, items, row, empty, st) {
+    var box = h('div');
+    function draw(refocus) {
+      var col = cols.filter(function (c) {
+        return c[2] === st.key;
+      })[0];
+      var sign = st.dir === 'asc' ? 1 : -1;
+      var sorted = items
+        .map(function (x, i) {
+          return { x: x, i: i, v: col[3](x) };
+        })
+        .sort(function (a, b) {
+          var d = typeof a.v === 'number' ? a.v - num(b.v) : str(a.v).localeCompare(str(b.v));
+          return d * sign || a.i - b.i;
+        });
+      fill(
+        box,
+        table(
+          cols,
+          sorted.map(function (o) {
+            return row(o.x);
+          }),
+          empty,
+          null,
+          {
+            key: st.key,
+            dir: st.dir,
+            onSort: function (key) {
+              if (key === st.key) st.dir = st.dir === 'asc' ? 'desc' : 'asc';
+              else {
+                st.key = key;
+                st.dir = cols.filter(function (c) {
+                  return c[2] === key;
+                })[0][4];
+              }
+              draw(true);
+            },
+          },
+        ),
+      );
+      // The clicked header was redrawn: keep keyboard users on it.
+      var on = refocus && box.querySelector('button.sort.on');
+      if (on) on.focus();
+    }
+    draw(false);
+    return box;
+  }
+
   function linkRow(href, cells) {
     var tr = h(
       'tr',
@@ -544,6 +595,9 @@
   }
   function actorHref(id) {
     return '#/actors/' + encodeURIComponent(id);
+  }
+  function operatorHref(id) {
+    return '#/operators/' + encodeURIComponent(id);
   }
   function sensorHref(name) {
     return '#/sensor/' + encodeURIComponent(name);
@@ -2619,7 +2673,7 @@
                   : null,
                 d.operator
                   ? h('a', {
-                      href: '#/actors',
+                      href: operatorHref(d.operator.id),
                       title:
                         'Inferred from identical behaviour (headers, path, size, timing), not proven',
                       text:
@@ -2862,17 +2916,18 @@
                 plural(list.length, 'actor', 'actors') + ', ' + cross + ' across sensors.',
               ),
             ),
-            table(
+            sortable(
               [
-                ['Actor'],
-                ['Who'],
-                ['Last seen'],
-                ['Sensors'],
-                ['Sessions', 'num'],
-                ['Links', 'num'],
-                ['Tokens', 'num'],
+                ['Actor', null, 'id', pick('id'), 'asc'],
+                ['Who', null, 'who', whoOf, 'asc'],
+                ['Last seen', null, 'last', pick('lastSeen'), 'desc'],
+                ['Sensors', null, 'sensors', sizeOf('sensors'), 'desc'],
+                ['Sessions', 'num', 'sessions', sizeOf('members'), 'desc'],
+                ['Links', 'num', 'links', sizeOf('links'), 'desc'],
+                ['Tokens', 'num', 'tokens', pick('tokens'), 'desc'],
               ],
-              list.map(function (a) {
+              list,
+              function (a) {
                 return linkRow(actorHref(a.id), [
                   h('td', { class: 'mono nowrap', text: str(a.id) }),
                   h(
@@ -2899,8 +2954,9 @@
                   h('td', { class: 'num', text: a.links.length }),
                   h('td', { class: 'num', text: compact(a.tokens) }),
                 ]);
-              }),
+              },
               'No linked sessions yet. Actors appear when a canary issued to one session is used by another.',
+              actorSort,
             ),
             operatorsSection(ops),
           ),
@@ -2912,9 +2968,59 @@
   var OP_MEMBERS = 8;
   var OP_REASON = {
     'ai-agent': 'AI agent',
+    'same-ip': 'same IP',
     'rotating-ua': 'user agent changes between runs',
     together: 'started within minutes',
   };
+
+  var actorSort = { key: 'last', dir: 'desc' };
+  var operatorSort = { key: 'last', dir: 'desc' };
+  var runSort = { key: 'first', dir: 'asc' };
+
+  function pick(k) {
+    return function (x) {
+      return typeof x[k] === 'string' ? x[k] : num(x[k]);
+    };
+  }
+  function sizeOf(k) {
+    return function (x) {
+      return Array.isArray(x[k]) ? x[k].length : 0;
+    };
+  }
+  function whoOf(x) {
+    return CAT[catClass(x.lead || x.category)];
+  }
+  /** Likely one operator first, then more reasons, then the closer match. */
+  function evidenceRank(o) {
+    return (
+      (o.strength === 'operator' ? 100 : 0) +
+      (Array.isArray(o.reasons) ? o.reasons.length : 0) * 10 +
+      num(o.similarity && o.similarity.min)
+    );
+  }
+  function strengthText(o) {
+    return o.strength === 'operator'
+      ? 'Likely same operator: ' +
+          (Array.isArray(o.reasons) ? o.reasons : [])
+            .map(function (r) {
+              return OP_REASON[str(r)] || str(r);
+            })
+            .join(', ')
+      : 'Same tool and configuration';
+  }
+  function pctRange(sim) {
+    var lo = Math.round(num(sim && sim.min) * 100);
+    var hi = Math.round(num(sim && sim.max) * 100);
+    return lo === hi ? lo + '%' : lo + '–' + hi + '%';
+  }
+  function matchText(o) {
+    return (
+      'same path ' +
+      pctRange(o.similarity) +
+      ', started within ' +
+      span(num(o.lastStart) - num(o.firstStart))
+    );
+  }
 
   /** "Likely same operator": inferred from identical behaviour, kept apart from actors. */
   function operatorsSection(ops) {
@@ -2930,29 +3036,29 @@
           'days of each other. That proves the same tool with the same configuration; two ' +
           'people running a stock scanner match too. A group reads as likely one operator ' +
           'only with more: an AI agent (it picks its own route, so identical routes are one ' +
-          'setup), a repeated IP, a user agent that changes between otherwise identical ' +
+          'setup), most runs from repeated IPs, a user agent that changes between otherwise identical ' +
           'runs, or most runs started within minutes of one another.',
       ),
-      table(
+      sortable(
         [
-          ['Group'],
-          ['Who'],
-          ['Last seen'],
-          ['Evidence'],
-          ['Sensors'],
-          ['Sessions'],
-          ['IPs', 'num'],
-          ['Tokens', 'num'],
+          ['Group', null, 'id', pick('id'), 'asc'],
+          ['Who', null, 'who', whoOf, 'asc'],
+          ['Last seen', null, 'last', pick('lastSeen'), 'desc'],
+          ['Evidence', null, 'evidence', evidenceRank, 'desc'],
+          ['Sensors', null, 'sensors', sizeOf('sensors'), 'desc'],
+          ['Sessions', null, 'sessions', sizeOf('members'), 'desc'],
+          ['IPs', 'num', 'ips', pick('ips'), 'desc'],
+          ['Tokens', 'num', 'tokens', pick('tokens'), 'desc'],
         ],
-        ops.map(function (o) {
+        ops,
+        function (o) {
           var members = Array.isArray(o.members) ? o.members : [];
-          var sim = o.similarity || {};
-          var lo = Math.round(num(sim.min) * 100);
-          var hi = Math.round(num(sim.max) * 100);
-          return h(
-            'tr',
-            { class: 'row' },
-            h('td', { class: 'mono nowrap', text: str(o.id) }),
+          return linkRow(operatorHref(o.id), [
+            h(
+              'td',
+              { class: 'mono nowrap' },
+              h('a', { href: operatorHref(o.id), text: str(o.id) }),
+            ),
             h(
               'td',
               null,
@@ -2970,23 +3076,9 @@
               null,
               h('div', {
                 class: o.strength === 'operator' ? 'op-strength op-likely' : 'op-strength',
-                text:
-                  o.strength === 'operator'
-                    ? 'Likely same operator: ' +
-                      (Array.isArray(o.reasons) ? o.reasons : [])
-                        .map(function (r) {
-                          return OP_REASON[str(r)] || str(r);
-                        })
-                        .join(', ')
-                    : 'Same tool and configuration',
+                text: strengthText(o),
               }),
-              h('div', {
-                text:
-                  'same path ' +
-                  (lo === hi ? lo + '%' : lo + '–' + hi + '%') +
-                  ', started within ' +
-                  span(num(o.lastStart) - num(o.firstStart)),
-              }),
+              h('div', { text: matchText(o) }),
               h('div', { class: 'mono muted', text: 'headers ' + str(o.fingerprint) }),
               Array.isArray(o.networks) && o.networks.length
                 ? h('div', { class: 'muted', text: o.networks.slice(0, 3).map(str).join(' · ') })
@@ -3010,10 +3102,11 @@
             ),
             h('td', { class: 'num', text: num(o.ips) }),
             h('td', { class: 'num', text: compact(o.tokens) }),
-          );
-        }),
+          ]);
+        },
         'No groups yet. Sessions join one when they behave the same way: same headers, same ' +
           'walk through the trap, similar size, started close together.',
+        operatorSort,
       ),
     );
   }
@@ -3091,6 +3184,117 @@
     return box;
   }
 
+  /** One row per sensor: each session as a bar, canaries handed out and used as marks. */
+  function timeline(names, members, issued, reused, t0, t1) {
+    var range = Math.max(60000, t1 - t0);
+    // Over a day, hours alone would not say which day.
+    var at = function (ts) {
+      return t1 - t0 > 86400000 ? time(ts).slice(5, 16) : hm(ts);
+    };
+    var pos = function (ts) {
+      return ((num(ts) - t0) / range) * 100;
+    };
+    var timelineRows = names.map(function (name) {
+      var mine = members.filter(function (m) {
+        return m.sensor === name;
+      });
+      var marks = issued
+        .map(function (m) {
+          return { kind: 'issued', m: m };
+        })
+        .concat(
+          reused.map(function (m) {
+            return { kind: 'reused', m: m };
+          }),
+        )
+        .filter(function (x) {
+          return x.m.sensor === name && x.m.ts;
+        })
+        .sort(function (x, y) {
+          return x.m.ts - y.m.ts;
+        });
+      if (!mine.length && !marks.length)
+        return [
+          h('span', { class: 'tl-name muted', text: name.toUpperCase() }),
+          h('span', { class: 'tl-track none', text: 'NOT SEEN' }),
+        ];
+      var track = h('span', { class: 'tl-track' });
+      mine.forEach(function (m, i) {
+        var from = num(m.createdAt) || t0;
+        var to = num(m.lastSeenAt) || from;
+        var bar = h(
+          'a',
+          {
+            class: 'tl-bar' + (mine.length > 1 ? ' lane' + (i % 3) : ''),
+            href: sessionHref(m.sensor, m.id),
+            'aria-label': 'Session ' + str(m.ip) + ', ' + hm(from) + ' to ' + hm(to) + ' UTC',
+          },
+          tip(
+            [
+              'Session ' + str(m.ip),
+              hm(from) +
+                ' – ' +
+                hm(to) +
+                ' UTC · ' +
+                plural(num(m.requestCount), 'request', 'requests'),
+              'Click to open',
+            ],
+            pos(from),
+          ),
+        );
+        sized(bar, 'left', pos(from));
+        sized(bar, 'width', Math.max(0.6, pos(to) - pos(from)));
+        track.appendChild(bar);
+      });
+      // Markers closer than 1.5% of the width share one hover target.
+      var groups = [];
+      marks.forEach(function (x) {
+        var g = groups[groups.length - 1];
+        if (g && pos(x.m.ts) - g.at <= 1.5) g.items.push(x);
+        else groups.push({ at: pos(x.m.ts), items: [x] });
+      });
+      groups.forEach(function (g) {
+        var kinds = {};
+        g.items.forEach(function (x) {
+          kinds[x.kind] = 1;
+        });
+        var cls = kinds.reused && kinds.issued ? 'both' : kinds.reused ? 'reused' : 'issued';
+        var lines = g.items.slice(0, 8).map(function (x) {
+          return (
+            clock(x.m.ts) +
+            '  ' +
+            (x.kind === 'reused' ? 'Used ' : 'Received ') +
+            str(x.m.kind).replace(/_/g, ' ') +
+            (x.kind === 'reused' && x.m.path ? ' on ' + str(x.m.path) : '')
+          );
+        });
+        if (g.items.length > 8) lines.push('+ ' + (g.items.length - 8) + ' more');
+        var mk = h(
+          'span',
+          {
+            class: 'tl-mark ' + cls,
+            tabindex: 0,
+            'aria-label': lines.join('; '),
+          },
+          g.items.length > 1 ? h('span', { class: 'tl-count', text: '×' + g.items.length }) : null,
+          tip(lines, g.at),
+        );
+        sized(mk, 'left', g.at);
+        track.appendChild(mk);
+      });
+      return [h('span', { class: 'tl-name', text: name.toUpperCase() }), track];
+    });
+    var axis = h(
+      'span',
+      { class: 'tl-axis' },
+      h('span', { text: at(t0) }),
+      h('span', { text: at(t0 + range / 2) }),
+      h('span', { text: at(t1) }),
+    );
+
+    return h('div', { class: 'tl' }, timelineRows, h('span'), axis);
+  }
+
   function actorView(gen, id) {
     Promise.all([loadFleet(), api('api/actors/' + encodeURIComponent(id))])
       .then(function (r) {
@@ -3156,10 +3360,6 @@
             t1 = Math.max(t1, m.ts);
           }
         });
-        var range = Math.max(60000, t1 - t0);
-        var pos = function (ts) {
-          return ((num(ts) - t0) / range) * 100;
-        };
         var sensorsAll = f.sensors.map(function (s) {
           return s.name;
         });
@@ -3171,106 +3371,7 @@
           if (num(m.createdAt)) t0 = Math.min(t0, num(m.createdAt));
           if (num(m.lastSeenAt)) t1 = Math.max(t1, num(m.lastSeenAt));
         });
-        range = Math.max(60000, t1 - t0);
-        var timelineRows = sensorsAll.map(function (name) {
-          var mine = members.filter(function (m) {
-            return m.sensor === name;
-          });
-          var marks = issued
-            .map(function (m) {
-              return { kind: 'issued', m: m };
-            })
-            .concat(
-              reused.map(function (m) {
-                return { kind: 'reused', m: m };
-              }),
-            )
-            .filter(function (x) {
-              return x.m.sensor === name && x.m.ts;
-            })
-            .sort(function (x, y) {
-              return x.m.ts - y.m.ts;
-            });
-          if (!mine.length && !marks.length)
-            return [
-              h('span', { class: 'tl-name muted', text: name.toUpperCase() }),
-              h('span', { class: 'tl-track none', text: 'NOT SEEN' }),
-            ];
-          var track = h('span', { class: 'tl-track' });
-          mine.forEach(function (m, i) {
-            var from = num(m.createdAt) || t0;
-            var to = num(m.lastSeenAt) || from;
-            var bar = h(
-              'a',
-              {
-                class: 'tl-bar' + (mine.length > 1 ? ' lane' + (i % 3) : ''),
-                href: sessionHref(m.sensor, m.id),
-                'aria-label': 'Session ' + str(m.ip) + ', ' + hm(from) + ' to ' + hm(to) + ' UTC',
-              },
-              tip(
-                [
-                  'Session ' + str(m.ip),
-                  hm(from) +
-                    ' – ' +
-                    hm(to) +
-                    ' UTC · ' +
-                    plural(num(m.requestCount), 'request', 'requests'),
-                  'Click to open',
-                ],
-                pos(from),
-              ),
-            );
-            sized(bar, 'left', pos(from));
-            sized(bar, 'width', Math.max(0.6, pos(to) - pos(from)));
-            track.appendChild(bar);
-          });
-          // Markers closer than 1.5% of the width share one hover target.
-          var groups = [];
-          marks.forEach(function (x) {
-            var g = groups[groups.length - 1];
-            if (g && pos(x.m.ts) - g.at <= 1.5) g.items.push(x);
-            else groups.push({ at: pos(x.m.ts), items: [x] });
-          });
-          groups.forEach(function (g) {
-            var kinds = {};
-            g.items.forEach(function (x) {
-              kinds[x.kind] = 1;
-            });
-            var cls = kinds.reused && kinds.issued ? 'both' : kinds.reused ? 'reused' : 'issued';
-            var lines = g.items.slice(0, 8).map(function (x) {
-              return (
-                clock(x.m.ts) +
-                '  ' +
-                (x.kind === 'reused' ? 'Used ' : 'Received ') +
-                str(x.m.kind).replace(/_/g, ' ') +
-                (x.kind === 'reused' && x.m.path ? ' on ' + str(x.m.path) : '')
-              );
-            });
-            if (g.items.length > 8) lines.push('+ ' + (g.items.length - 8) + ' more');
-            var mk = h(
-              'span',
-              {
-                class: 'tl-mark ' + cls,
-                tabindex: 0,
-                'aria-label': lines.join('; '),
-              },
-              g.items.length > 1
-                ? h('span', { class: 'tl-count', text: '×' + g.items.length })
-                : null,
-              tip(lines, g.at),
-            );
-            sized(mk, 'left', g.at);
-            track.appendChild(mk);
-          });
-          return [h('span', { class: 'tl-name', text: name.toUpperCase() }), track];
-        });
-        var axis = h(
-          'span',
-          { class: 'tl-axis' },
-          h('span', { text: hm(t0) }),
-          h('span', { text: hm(t0 + range / 2) }),
-          h('span', { text: hm(t1) }),
-        );
+        var timelineEl = timeline(sensorsAll, members, issued, reused, t0, t1);
 
         // What it did: consecutive requests to the same decoy on one sensor become one step.
         var steps = [];
@@ -3502,7 +3603,7 @@
                   h('span', { class: 'lg issued', text: 'Canary handed out' }),
                   h('span', { class: 'lg reused', text: 'Canary used' }),
                 ),
-                h('div', { class: 'tl' }, timelineRows, h('span'), axis),
+                timelineEl,
               ),
               h(
                 'div',
@@ -3635,6 +3736,356 @@
         );
       })
       .catch(fail);
+  }
+
+  // --- one "same behaviour" group -------------------------------------------------------------
+
+  var WHY = {
+    'ai-agent':
+      'An AI agent is among them. It picks its own route through the trap, so identical routes mean one prompt and one setup.',
+    'same-ip': 'At least half of the runs came from an IP address that ran it more than once.',
+    'rotating-ua':
+      'The user agent changes between runs while headers and route stay the same: a disguise changed on purpose.',
+    together:
+      'Most runs started within ten minutes of another one, so they were launched together.',
+  };
+
+  /** Seconds with one decimal under ten, or a longer span. */
+  function wait(ms) {
+    ms = num(ms);
+    if (ms < 1000) return Math.round(ms) + ' ms';
+    if (ms < 120000) return (ms / 1000).toFixed(ms < 10000 ? 1 : 0) + ' s';
+    return span(ms);
+  }
+
+  function operatorView(gen, id) {
+    Promise.all([loadFleet(), api('api/operators/' + encodeURIComponent(id))])
+      .then(function (r) {
+        if (gen !== state.gen) return;
+        var o = r[1];
+        var members = o.members || [];
+        var sensors = (o.sensors || []).map(str);
+        var agents = Array.isArray(o.userAgents) ? o.userAgents : [];
+        var addrs = Array.isArray(o.addresses) ? o.addresses : [];
+        var route = Array.isArray(o.route) ? o.route : [];
+        var reasons = Array.isArray(o.reasons) ? o.reasons : [];
+        var likely = o.strength === 'operator';
+        // Which of the listed user agents a session used (the side column has them in full).
+        var agentNo = function (m) {
+          return (
+            agents
+              .map(function (a) {
+                return str(a.ua);
+              })
+              .indexOf(str(m.userAgent)) + 1
+          );
+        };
+        var cat = catClass(o.lead);
+        var t0 = Math.min.apply(
+          null,
+          members.map(function (m) {
+            return num(m.createdAt);
+          }),
+        );
+        var t1 = Math.max.apply(
+          null,
+          members.map(function (m) {
+            return num(m.lastSeenAt);
+          }),
+        );
+        var exportBtn = h('button', { type: 'button', class: 'btn-black', text: 'Export report' });
+        exportBtn.addEventListener('click', function () {
+          download('agent-trap-' + o.id + '.json', 'application/json', JSON.stringify(o, null, 2));
+        });
+        var copyBtn = h(
+          'button',
+          { type: 'button', class: 'btn-line' },
+          h('span', { class: 'label', text: 'Copy indicators' }),
+        );
+        copyBtn.addEventListener('click', function () {
+          copy(
+            ['# agent-trap group ' + o.id + ' (inferred from behaviour)', '# addresses']
+              .concat(
+                addrs.map(function (a) {
+                  return str(a.ip);
+                }),
+                ['# user agents'],
+                agents.map(function (a) {
+                  return str(a.ua);
+                }),
+                ['# header fingerprint', str(o.fingerprint)],
+              )
+              .join('\n') + '\n',
+            copyBtn,
+          );
+        });
+        var bandRow = function (k, v) {
+          return h(
+            'span',
+            { class: 'row' },
+            h('span', { class: 'k', text: k }),
+            h('span', { text: v }),
+          );
+        };
+        setMain(
+          h(
+            'section',
+            { class: 'band actor-band' },
+            h(
+              'div',
+              { class: 'band-main wide' },
+              h(
+                'div',
+                { class: 'band-eyebrow' },
+                h('span', {
+                  text:
+                    'GROUP ' + str(o.id) + ' · ' + plural(members.length, 'SESSION', 'SESSIONS'),
+                }),
+                h('a', { href: '#/actors', text: 'Back to actors' }),
+              ),
+              h('h1', {
+                class: 'band-title',
+                text:
+                  (likely ? 'Likely one operator' : 'Same tool and configuration') +
+                  (sensors.length > 1
+                    ? ' across ' + words(sensors.length) + ' traps'
+                    : ' on one trap'),
+              }),
+              h('div', { class: 'band-actions' }, exportBtn, copyBtn),
+            ),
+            h(
+              'div',
+              { class: 'band-col' },
+              h('span', { class: 'k', text: 'CLASSIFICATION' }),
+              h('span', { class: 'col-big', text: SHORT[cat].toUpperCase() }),
+              bandRow('BASIS', 'INFERRED, NOT PROVEN'),
+              bandRow('SAME PATH', pctRange(o.similarity)),
+              bandRow('STARTED WITHIN', span(num(o.lastStart) - num(o.firstStart)).toUpperCase()),
+            ),
+            h(
+              'div',
+              { class: 'band-col' },
+              h('span', { class: 'k', text: 'ADDRESSES' }),
+              h('span', { class: 'col-big', text: addrs.length.toLocaleString() }),
+              bandRow('USER AGENTS', agents.length.toLocaleString()),
+              bandRow('REQUESTS', num(o.requests).toLocaleString()),
+              bandRow('CANARIES USED', num(o.canaryReuse).toLocaleString()),
+            ),
+          ),
+          h(
+            'div',
+            { class: 'page' },
+            h(
+              'section',
+              { class: 'page-main' },
+              h(
+                'div',
+                { class: 'op-why' },
+                sectionLabel('WHY THEY ARE GROUPED'),
+                h(
+                  'ul',
+                  null,
+                  h('li', {
+                    text:
+                      'Same set of headers and a similar number of requests, and every run took ' +
+                      pctRange(o.similarity) +
+                      ' the same path, in the same order, as at least one other run. That shows the same tool with the same configuration.',
+                  }),
+                  reasons.map(function (x) {
+                    return h('li', { text: WHY[str(x)] || str(x) });
+                  }),
+                  likely
+                    ? null
+                    : h('li', {
+                        text: 'Nothing beyond that: two people running the same stock tool would look like this too.',
+                      }),
+                  (o.actors || []).map(function (a) {
+                    return h(
+                      'li',
+                      null,
+                      'Some of these sessions are also tied by proof: ',
+                      h('a', { href: actorHref(a), text: 'actor ' + str(a) }),
+                      '.',
+                    );
+                  }),
+                ),
+              ),
+              h(
+                'div',
+                null,
+                sectionLabel(
+                  'TIMELINE · ' + time(t0).slice(0, 16) + ' – ' + time(t1).slice(0, 16) + ' UTC',
+                ),
+                timeline(sensors, members, [], [], t0, t1),
+              ),
+              h(
+                'div',
+                null,
+                sectionLabel('SESSIONS · ' + members.length),
+                sortable(
+                  [
+                    ['Started', null, 'first', pick('createdAt'), 'asc'],
+                    ['Sensor', null, 'sensor', pick('sensor'), 'asc'],
+                    ['Who', null, 'who', whoOf, 'asc'],
+                    ['Client', null, 'ip', pick('ip'), 'asc'],
+                    ['Match', 'num', 'similarity', pick('similarity'), 'desc'],
+                    ['Lasted', 'num', 'lasted', lasted, 'desc'],
+                    ['Requests', 'num', 'requests', pick('requestCount'), 'desc'],
+                    ['Tokens', 'num', 'tokens', pick('tokens'), 'desc'],
+                    ['UA', 'num', 'ua', agentNo, 'asc'],
+                  ],
+                  members,
+                  function (m) {
+                    var ref =
+                      o.reference && o.reference.id === m.id && o.reference.sensor === m.sensor;
+                    return linkRow(sessionHref(m.sensor, m.id), [
+                      h('td', {
+                        class: 'nowrap',
+                        title: time(m.createdAt) + ' UTC, ' + ago(m.createdAt),
+                        text: time(m.createdAt).slice(5, 16),
+                      }),
+                      h('td', { class: 'mono nowrap', text: str(m.sensor) }),
+                      h('td', null, catBadge(m.category, m.confidence, m.tool)),
+                      h(
+                        'td',
+                        { class: 'mono nowrap' },
+                        h('a', {
+                          href: sessionHref(m.sensor, m.id),
+                          text: str(m.ip) || str(m.id),
+                        }),
+                      ),
+                      h('td', {
+                        class: 'num',
+                        title: ref
+                          ? 'The most typical session: the others are compared with it'
+                          : 'How much of its route matches the most typical session',
+                        text: ref ? 'typical' : Math.round(num(m.similarity) * 100) + '%',
+                      }),
+                      h('td', { class: 'num nowrap', text: wait(lasted(m)) }),
+                      h('td', { class: 'num', text: num(m.requestCount).toLocaleString() }),
+                      h('td', { class: 'num', text: compact(m.tokens) }),
+                      h('td', { class: 'num', title: str(m.userAgent), text: '#' + agentNo(m) }),
+                    ]);
+                  },
+                  '',
+                  runSort,
+                ),
+              ),
+              h(
+                'div',
+                { class: 'op-route' },
+                sectionLabel('THE ROUTE THEY SHARE'),
+                h('p', {
+                  class: 'muted small',
+                  text:
+                    'The first ' +
+                    num(o.window) +
+                    ' requests at most, from the most typical session. Numbers and random ids in paths are replaced by # and <id>. The wait is the median time before the request.',
+                }),
+                table(
+                  [['#', 'num'], ['Path'], ['Sessions', 'num'], ['Wait', 'num']],
+                  route.map(function (s, i) {
+                    return h(
+                      'tr',
+                      { class: num(s.seen) === members.length ? null : 'op-partial' },
+                      h('td', { class: 'num', text: i + 1 }),
+                      h('td', { class: 'mono op-path', text: str(s.path) }),
+                      h('td', {
+                        class: 'num nowrap',
+                        text:
+                          num(s.seen) === members.length
+                            ? 'all'
+                            : num(s.seen) + ' of ' + members.length,
+                      }),
+                      h('td', {
+                        class: 'num nowrap',
+                        text: s.pauseMs == null ? '—' : wait(s.pauseMs),
+                      }),
+                    );
+                  }),
+                  'No stored requests.',
+                ),
+              ),
+            ),
+            h(
+              'aside',
+              { class: 'page-side' },
+              h(
+                'section',
+                null,
+                h('div', { class: 'h', text: 'Cost to the attacker' }),
+                h('div', { class: 'cost', text: compact(o.tokens) }),
+                h('div', {
+                  class: 'muted',
+                  text: 'tokens served over ' + plural(num(o.requests), 'request', 'requests'),
+                }),
+              ),
+              sideList('Addresses', addrs, function (a) {
+                return [
+                  h('span', { class: 'mono', text: str(a.ip) }),
+                  num(a.sessions) > 1 ? ' ×' + num(a.sessions) : null,
+                  a.network ? h('div', { class: 'muted small', text: str(a.network) }) : null,
+                ];
+              }),
+              sideList('User agents', agents, function (a, i) {
+                return [
+                  h('span', {
+                    class: 'small',
+                    text: '#' + (i + 1) + ' ' + (str(a.ua) || '(none)'),
+                  }),
+                  num(a.sessions) > 1 ? ' ×' + num(a.sessions) : null,
+                ];
+              }),
+              h(
+                'section',
+                null,
+                h('div', { class: 'h', text: 'Header fingerprint' }),
+                h('div', { class: 'mono', text: str(o.fingerprint) }),
+              ),
+              Object.keys(o.intel || {})
+                .slice(0, 3)
+                .map(function (ip) {
+                  return reputation(ip, o.intel[ip], 'Reputation · ' + ip);
+                }),
+            ),
+          ),
+        );
+      })
+      .catch(fail);
+  }
+
+  function lasted(m) {
+    return Math.max(0, num(m.lastSeenAt) - num(m.createdAt));
+  }
+
+  /** A side-column list; long ones open in full on a click. */
+  function sideList(title, items, line) {
+    var MAX = 10;
+    var ul = h('ul', { class: 'op-list' });
+    function draw(all) {
+      fill(
+        ul,
+        (all ? items : items.slice(0, MAX)).map(function (x, i) {
+          return h('li', null, line(x, i));
+        }),
+        !all && items.length > MAX
+          ? h(
+              'li',
+              null,
+              h('button', {
+                type: 'button',
+                class: 'op-more',
+                text: 'Show all ' + items.length,
+                onclick: function () {
+                  draw(true);
+                },
+              }),
+            )
+          : null,
+      );
+    }
+    draw(false);
+    return h('section', null, h('div', { class: 'h', text: title + ' · ' + items.length }), ul);
   }
 
   // --- Canaries -----------------------------------------------------------------------------
@@ -4171,6 +4622,7 @@
     live: 'live',
     traffic: 'traffic',
     actors: 'actors',
+    operators: 'actors',
     canaries: 'canaries',
     alerts: 'alerts',
     settings: 'settings',
@@ -4194,6 +4646,7 @@
     if (section === 'traffic') return trafficView(gen, p[1] || '', p[2] || '');
     if (section === 'actors' && p[1]) return actorView(gen, p[1]);
     if (section === 'actors') return actorsView(gen);
+    if (section === 'operators' && p[1]) return operatorView(gen, p[1]);
     if (section === 'canaries') return canariesView(gen, p[1] === 'reused');
     if (section === 'alerts') return alertsView(gen);
     if (section === 'settings') return settingsView(gen);

@@ -9,6 +9,7 @@
  * headers, so unrelated tools share it. Identical multi-step paths through a maze that
  * differs per session are what make chance unlikely.
  */
+import { createHash } from 'node:crypto';
 import { refKey } from './actors.js';
 import type { SessionRef } from './store.js';
 
@@ -95,10 +96,15 @@ export function twinSimilarity(a: OperatorCandidate, b: OperatorCandidate): numb
   return sim >= MIN_SIMILARITY ? sim : undefined;
 }
 
-/** Stable, short id for a group: from its smallest session id. */
+/**
+ * Stable, short id for a group, from its smallest member. The sensor counts too: traps before
+ * 0.6.5 could give one visitor the same session id, so two groups can share a session id.
+ */
 export function operatorId(members: SessionRef[]): string {
-  const ids = members.map((m) => m.id).sort();
-  return ids.length ? `O-${ids[0]!.slice(1, 7)}` : 'O-?';
+  const keys = members.map(refKey).sort();
+  return keys.length
+    ? `O-${createHash('sha256').update(keys[0]!).digest('hex').slice(0, 8)}`
+    : 'O-?';
 }
 
 /** Twin pairs joined transitively (union-find). Only sessions with a twin are returned. */
@@ -190,7 +196,8 @@ export type OperatorReason = 'ai-agent' | 'same-ip' | 'rotating-ua' | 'together'
  * match too. It reads as one operator only with something a stock tool does not explain:
  *  - ai-agent: an LLM picks its own route through a maze that differs per session, so two
  *    runs taking the same steps in the same order are one prompt and one setup;
- *  - same-ip: two runs came from one address within two days (your own are left out);
+ *  - same-ip: at least half of the runs came from an address that ran it more than once. One
+ *    repeated address in a big group says nothing about the others (your own are left out);
  *  - rotating-ua: the user agent changes between runs while headers and walk stay the same,
  *    which is deliberate, per-run disguise (a stock tool sends the same default);
  *  - together: most runs started within minutes of another one, i.e. launched together. A
@@ -203,8 +210,10 @@ export function operatorStrength(members: StrengthMember[]): {
 } {
   const reasons: OperatorReason[] = [];
   if (members.some((m) => m.category === 'ai-agent')) reasons.push('ai-agent');
-  const ips = members.map((m) => m.ip).filter((x): x is string => !!x);
-  if (new Set(ips).size < ips.length) reasons.push('same-ip');
+  const ipCount = new Map<string, number>();
+  for (const m of members) if (m.ip) ipCount.set(m.ip, (ipCount.get(m.ip) ?? 0) + 1);
+  const repeated = [...ipCount.values()].filter((n) => n > 1).reduce((a, n) => a + n, 0);
+  if (repeated > 0 && repeated >= members.length / 2) reasons.push('same-ip');
   // Rotation: most runs have a user agent of their own (no one value covers over half).
   const uaCount = new Map<string, number>();
   for (const m of members) uaCount.set(m.userAgent, (uaCount.get(m.userAgent) ?? 0) + 1);
@@ -218,4 +227,79 @@ export function operatorStrength(members: StrengthMember[]): {
   ).length;
   if (members.length >= 2 && close >= members.length / 2) reasons.push('together');
   return { strength: reasons.length ? 'operator' : 'tool', reasons };
+}
+
+export interface RouteStep {
+  /** Normalized path (see normalizePath). */
+  path: string;
+  /** Sessions that took this step in this order, the reference session included. */
+  seen: number;
+  /** Median wait before this request, where the sessions recorded one. */
+  pauseMs: number | null;
+}
+
+/** For each position in `a`, the position in `b` it lines up with (-1: none). */
+export function align(a: readonly string[], b: readonly string[]): number[] {
+  const w = b.length + 1;
+  const t = new Uint16Array((a.length + 1) * w);
+  for (let i = 1; i <= a.length; i++)
+    for (let j = 1; j <= b.length; j++)
+      t[i * w + j] =
+        a[i - 1] === b[j - 1]
+          ? t[(i - 1) * w + j - 1]! + 1
+          : Math.max(t[(i - 1) * w + j]!, t[i * w + j - 1]!);
+  const out = new Array<number>(a.length).fill(-1);
+  for (let i = a.length, j = b.length; i > 0 && j > 0;) {
+    if (a[i - 1] === b[j - 1]) out[--i] = --j;
+    else if (t[(i - 1) * w + j]! >= t[i * w + j - 1]!) i--;
+    else j--;
+  }
+  return out;
+}
+
+/** Sessions tried as the reference: enough to find a typical one in a very large group. */
+const MAX_REFERENCES = 40;
+
+/**
+ * The route a group shares: the walk of its most typical session (closest to all others),
+ * with how many sessions took each step, and how close each session is to it.
+ */
+export function sharedRoute(walks: { path: string; pauseMs?: number }[][]): {
+  reference: number;
+  steps: RouteStep[];
+  similarity: number[];
+} {
+  const seqs = walks.map((w) => w.map((s) => s.path));
+  if (!seqs.length) return { reference: -1, steps: [], similarity: [] };
+  let reference = 0;
+  let similarity: number[] = [];
+  let best = -1;
+  for (let i = 0; i < Math.min(seqs.length, MAX_REFERENCES); i++) {
+    const sims = seqs.map((s) => sequenceSimilarity(seqs[i]!, s));
+    const total = sims.reduce((x, y) => x + y, 0);
+    if (total > best) {
+      best = total;
+      reference = i;
+      similarity = sims;
+    }
+  }
+  const ref = seqs[reference]!;
+  const seen = new Array<number>(ref.length).fill(0);
+  const pauses = ref.map(() => [] as number[]);
+  walks.forEach((walk, k) => {
+    align(ref, seqs[k]!).forEach((j, i) => {
+      if (j < 0) return;
+      seen[i]!++;
+      const p = walk[j]!.pauseMs;
+      if (p !== undefined) pauses[i]!.push(p);
+    });
+  });
+  return {
+    reference,
+    similarity,
+    steps: ref.map((path, i) => {
+      const p = pauses[i]!.sort((x, y) => x - y);
+      return { path, seen: seen[i]!, pauseMs: p.length ? p[p.length >> 1]! : null };
+    }),
+  };
 }

@@ -832,6 +832,21 @@ export class HubStore {
     ).map((r) => String(r.path ?? ''));
   }
 
+  /** The first requests of a session: path and the client's wait before each. */
+  firstSteps(sensor: string, id: string, limit: number): { path: string; pauseMs?: number }[] {
+    return (
+      this.db
+        .prepare(
+          "SELECT json_extract(data, '$.path') AS path, json_extract(data, '$.thinkMs') AS think " +
+            'FROM requests WHERE sensor = ? AND session = ? ORDER BY idx LIMIT ?',
+        )
+        .all(sensor, id, limit) as Row[]
+    ).map((r) => ({
+      path: String(r.path ?? ''),
+      ...(typeof r.think === 'number' ? { pauseMs: r.think } : {}),
+    }));
+  }
+
   // --- this machine's public addresses (detected) --------------------------------------
 
   /** Record that `ip` is this machine's public address now. */
