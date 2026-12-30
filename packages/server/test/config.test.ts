@@ -47,4 +47,13 @@ describe('loadConfig', () => {
   it('errors on a missing explicit file', () => {
     expect(() => loadConfig({ cwd: tmp(), file: 'nope.yaml', env: {} })).toThrow(/not found/);
   });
+
+  it('reads a separate trap-paths token from the environment and validates its length', () => {
+    const c = loadConfig({
+      cwd: tmp(),
+      env: { AGENT_TRAP_PATHS_TOKEN: 'p'.repeat(20) },
+    });
+    expect(c.server.admin.pathsToken).toBe('p'.repeat(20));
+    expect(() => loadConfig({ cwd: tmp(), env: { AGENT_TRAP_PATHS_TOKEN: 'short' } })).toThrow();
+  });
 });

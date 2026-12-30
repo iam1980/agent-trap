@@ -108,6 +108,9 @@ Mount `agent-trap.config.yaml` at `/app/agent-trap.config.yaml` (sample:
 Each trap works on its own. For a central view of several traps, the admin port also serves a
 read-only API:
 
+- `GET /api/trap-paths`: the effective trap patterns (after `paths.exclude` and the app
+  probe), a combined regular expression matching the same paths, and the active maze mounts.
+  A reverse proxy can use this instead of keeping its own copy of the path list.
 - `GET /api/health`: version, uptime, storage, retention, and disk (`totalBytes`, `freeBytes`,
   `freePct`) for the data volume.
 - `GET /api/changes?after=<cursor>&limit=200&wait=25`: sessions written after `cursor`, oldest
@@ -120,6 +123,11 @@ read-only API:
 These accept the admin token or the separate **hub token** (`/data/hub-token`, or set
 `AGENT_TRAP_HUB_TOKEN`). The hub token can only `GET /api/*`: no dashboard, metrics or canary
 lookups. The change feed needs SQLite storage, the default in the container.
+
+`AGENT_TRAP_PATHS_TOKEN` adds a third token that works for `GET /api/trap-paths` only: no
+sessions, stats, dashboard, metrics or canary lookups. Use it for a reverse proxy so that the
+proxy credential cannot read captured traffic. `GET /api/trap-paths` also accepts the hub and
+admin tokens.
 
 ### Fleet hub (optional)
 

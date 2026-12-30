@@ -28,12 +28,13 @@ export function adminHandler(
   trap: AgentTrap,
   metrics: Metrics,
   token: string | undefined,
-  opts: Pick<AdminHandlerOptions, 'dashboard' | 'readToken' | 'health'> = {},
+  opts: Pick<AdminHandlerOptions, 'dashboard' | 'readToken' | 'pathsToken' | 'health'> = {},
 ) {
   const handle = createAdminHandler(trap, {
     metrics,
     dashboard: opts.dashboard ?? true,
     ...(opts.readToken ? { readToken: opts.readToken } : {}),
+    ...(opts.pathsToken ? { pathsToken: opts.pathsToken } : {}),
     ...(opts.health ? { health: opts.health } : {}),
     // The admin port is private: without any token (data dir not writable) it stays usable.
     ...(token ? { token } : { allowAnonymous: true }),
