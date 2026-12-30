@@ -88,6 +88,11 @@ docker run --rm -v "$PWD/agent-trap.config.yaml:/app/agent-trap.config.yaml:ro" 
 # or: snippet caddy | snippet traefik   (--upstream http://host:8080 to change the target)
 ```
 
+**Traefik plugin (community):** [agent-trap-traefik](https://github.com/tilllt/agent-trap-traefik)
+is a Traefik 3.8+ middleware that reads the trap paths from the running engine, so the list never
+goes stale. It needs `AGENT_TRAP_PATHS_TOKEN` and an agent-trap release newer than 0.6.7. It's
+maintained by its author, not by this project.
+
 `compose/` is a runnable demo of this setup: a stand-in app behind Caddy (port 8080), plus nginx
 on port 8081 with `--profile nginx`.
 
