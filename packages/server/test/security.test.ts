@@ -182,3 +182,36 @@ describe('standalone decoy host', () => {
     expect(((await r.json()) as { app: boolean }).app).toBe(true);
   });
 });
+
+describe('trap-paths token', () => {
+  it('opens only GET /api/trap-paths on the admin port', async () => {
+    const pathsToken = 'paths-token-0123456789abcdef';
+    const { admin, dataDir } = await start({ AGENT_TRAP_PATHS_TOKEN: pathsToken });
+
+    const res = await fetch(`${admin}/api/trap-paths`, {
+      headers: { authorization: `Bearer ${pathsToken}` },
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { patterns: string[]; regex: string };
+    expect(body.patterns.length).toBeGreaterThan(0);
+    expect(typeof body.regex).toBe('string');
+    expect((await fetch(`${admin}/api/trap-paths`)).status).toBe(401);
+
+    for (const p of ['/api/sessions', '/api/stats', '/metrics', '/']) {
+      const r = await fetch(`${admin}${p}`, {
+        headers: { authorization: `Bearer ${pathsToken}` },
+      });
+      expect(r.status, p).toBe(401);
+    }
+
+    // The admin token is still the full-access one.
+    const token = readFileSync(join(dataDir, 'admin-token'), 'utf8').trim();
+    expect(
+      (
+        await fetch(`${admin}/api/sessions`, {
+          headers: { authorization: `Bearer ${token}` },
+        })
+      ).status,
+    ).toBe(200);
+  });
+});

@@ -268,6 +268,7 @@ export async function startServer(
     const handler = adminHandler(trap, metrics, adminToken, {
       dashboard: cfg.server.dashboard.enabled,
       ...(secrets.hubToken ? { readToken: secrets.hubToken } : {}),
+      ...(cfg.server.admin.pathsToken ? { pathsToken: cfg.server.admin.pathsToken } : {}),
       health: () => {
         const disk = diskUsage(
           sqlite
